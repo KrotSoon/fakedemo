@@ -4,9 +4,9 @@ FakeDemo скачивает и ставит в CS2 (не меняя их):
 
 | Компонент | Версия | Лицензия | Откуда |
 |---|---|---|---|
-| Metamod:Source | 2.0.0-git1483 | zlib/libpng | https://www.metamodsource.net |
-| CounterStrikeSharp (+ .NET runtime) | 1.0.378 | GPL-3.0 | https://github.com/roflmuffin/CounterStrikeSharp |
-| CS2-Bot-Controller | 0.8.0 | AGPL-3.0 | https://github.com/XBribo/CS2-Bot-Controller |
+| Metamod:Source | 2.0.0-git1493 | zlib/libpng | https://www.metamodsource.net |
+| CounterStrikeSharp (+ .NET runtime) | 1.0.381 | GPL-3.0 | https://github.com/roflmuffin/CounterStrikeSharp |
+| CS2-Bot-Controller | 0.9.2 | AGPL-3.0 | https://github.com/XBribo/CS2-Bot-Controller |
 
 FakeMimic использует API CS2-Bot-Controller; исходники FakeMimic, FakeMimicApi и FakeDirector лежат в `src/` этого репозитория.
 

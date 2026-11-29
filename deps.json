@@ -1,20 +1,24 @@
 {
   "repo": "KrotSoon/fakedemo",
-  "release": "deps-3",
+  "release": "deps-4",
   "items": [
-    { "name": "Metamod:Source", "version": "2.0.0-git1490", "file": "mmsource-2.0.0-git1490-windows.zip",
-      "sha256": "135A34C9F9E9768D59AE707DD928511984E8F319F0EF6A7DD878C8A4445881A2",
+    { "name": "Metamod:Source", "version": "2.0.0-git1493", "file": "mmsource-2.0.0-git1493-windows.zip",
+      "sha256": "E1FDCFE42DAFE0C9161C8AF29D2CC59B6BD10831B18242386C6DE2E70A0FB8C2",
       "source": "https://mms.alliedmods.net/mmsdrop/2.0/",
+      "download": "https://mms.alliedmods.net/mmsdrop/2.0/mmsource-2.0.0-git1493-windows.zip",
       "latest": "https://mms.alliedmods.net/mmsdrop/2.0/mmsource-latest-windows", "asset": "mmsource-2.0.0-" },
-    { "name": "CounterStrikeSharp (with .NET runtime)", "version": "1.0.380", "file": "counterstrikesharp-with-runtime-windows-1.0.380.zip",
-      "sha256": "9A8881F83054A066F3F105D7F97B7C8A683104A4B5A381EA048D6B9A07C11203",
-      "source": "https://github.com/roflmuffin/CounterStrikeSharp/releases/tag/v1.0.380",
+    { "name": "CounterStrikeSharp (with .NET runtime)", "version": "1.0.381", "file": "counterstrikesharp-with-runtime-windows-1.0.381.zip",
+      "sha256": "DF2167C937686B7F7E9612924F5ECF669BE33A666DD7E4C690BE6954D40944AC",
+      "source": "https://github.com/roflmuffin/CounterStrikeSharp/releases/tag/v1.0.381",
+      "download": "https://github.com/roflmuffin/CounterStrikeSharp/releases/download/v1.0.381/counterstrikesharp-with-runtime-windows-1.0.381.zip",
       "latest": "https://api.github.com/repos/roflmuffin/CounterStrikeSharp/releases/latest", "asset": "counterstrikesharp-with-runtime-windows-" },
-    { "name": "CS2-Bot-Controller (Metamod)", "version": "0.8.0", "file": "BotController-MM-windows-0.8.0.zip",
-      "sha256": "E2FB109FA5C6E6EC552F62016E55FC701D163323C13D5AD2EFCEBA1F4EF4D5D0",
-      "source": "https://github.com/XBribo/CS2-Bot-Controller/releases/tag/v0.8.0, AGPL" },
-    { "name": "CS2-Bot-Controller (CSS API)", "version": "0.8.0", "file": "BotController-CSS-API-0.8.0.zip",
-      "sha256": "EC4DE66895E8AE6B76863E64FE93E8009110185F68C32093A304E33D85779D3D",
-      "source": "https://github.com/XBribo/CS2-Bot-Controller/releases/tag/v0.8.0, AGPL" }
+    { "name": "CS2-Bot-Controller (Metamod)", "version": "0.9.2", "file": "BotController-MM-windows-0.9.2.zip",
+      "sha256": "88CF4397C4318784CE033C45D1FEEA8A7EE5E95E377F25645B3C5D55FFA8F560",
+      "source": "https://github.com/XBribo/CS2-Bot-Controller/releases/tag/v0.9.2, AGPL",
+      "download": "https://github.com/XBribo/CS2-Bot-Controller/releases/download/v0.9.2/BotController-MM-windows-0.9.2.zip" },
+    { "name": "CS2-Bot-Controller (CSS API)", "version": "0.9.2", "file": "BotController-CSS-API-0.9.2.zip",
+      "sha256": "7DF375D7F333D51FF10A2CDD112A7CC71402450918AA704399FA925B46B26877",
+      "source": "https://github.com/XBribo/CS2-Bot-Controller/releases/tag/v0.9.2, AGPL",
+      "download": "https://github.com/XBribo/CS2-Bot-Controller/releases/download/v0.9.2/BotController-CSS-API-0.9.2.zip" }
   ]
 }

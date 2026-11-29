@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File fakedemo.ps1 migrate -From "D:\...\fake
 
 ## Для разработчика
 
-- `src\FakeDemo.sln`: FakeMimic, FakeMimicApi, FakeDirector, FakeWallhack (.NET 10, CounterStrikeSharp 1.0.378). Версия пакета одна, в файле `VERSION`.
+- `src\FakeDemo.sln`: FakeMimic, FakeMimicApi, FakeDirector, FakeWallhack (.NET 10, CounterStrikeSharp 1.0.381). Версия пакета одна, в файле `VERSION`.
 - `tools\build.ps1` собирает dll в `plugins\` и `FakeDemo.exe`, после чего лаунчер можно запускать прямо из репозитория.
 - `FakeDemo.exe` (`src\Launcher`) — тонкая оболочка: выполняет `launcher.ps1` внутри своего процесса, чтобы у окна был свой значок и нормально работал ярлык. Собирается компилятором .NET Framework из Windows (`tools\build_exe.ps1`), без SDK. Значок `assets\FakeDemo.ico` рисует `tools\make_icon.ps1`.
 - `tools\pack.ps1` собирает `dist\FakeDemo-<ver>.zip` и `-full.zip`.
@@ -89,4 +89,4 @@ powershell -ExecutionPolicy Bypass -File fakedemo.ps1 migrate -From "D:\...\fake
 - `tools\list_models.py` обновляет `game\models.txt` после того, как CS2 добавит агентов.
 
 Выпуск версии: поднять `VERSION` → дописать `CHANGELOG.md` → `tools\pack.ps1` → создать GitHub Release с тегом `v<ver>` и приложить оба zip.
-Новые зависимости: положить zip в `deps\`, обновить `deps.json` (имя файла, SHA256, новое имя `release`) и выложить их отдельным релизом с этим именем.
+Новые зависимости: положить zip в `deps\`, обновить имя, SHA-256 и официальный URL архива в `deps.json`. Офлайн-сборка берёт закреплённые архивы из `deps\`. Поле `release` задаёт зеркало GitHub для записей манифеста без своего URL.

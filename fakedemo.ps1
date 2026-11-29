@@ -926,11 +926,17 @@ function Dep-Zip($d, $repo) {
   }
   New-Item -ItemType Directory -Force $cache | Out-Null
   $dst = Join-Path $cache $d.file
-  $url = "https://github.com/$repo/releases/download/$($deps.release)/$($d.file)"
+  $url = if ($d.download) { $d.download } else { "https://github.com/$repo/releases/download/$($deps.release)/$($d.file)" }
+  $partial = "$dst.$PID.part"
   Log "downloading $($d.name) $($d.version)..."
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  (New-Object Net.WebClient).DownloadFile($url, $dst)
-  if ((Get-FileHash $dst -Algorithm SHA256).Hash -ne $d.sha256) { Remove-Item $dst; throw "$($d.file): checksum mismatch, download refused" }
+  try {
+    (New-Object Net.WebClient).DownloadFile($url, $partial)
+    if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $d.sha256) { throw "$($d.file): checksum mismatch, download refused" }
+    Move-Item -LiteralPath $partial -Destination $dst -Force
+  } finally {
+    if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+  }
   $dst
 }
 
@@ -941,7 +947,7 @@ function Dep-Zip($d, $repo) {
 function Dep-Newest($d) {
   $cache = Join-Path $Data "deps"
   New-Item -ItemType Directory -Force $cache | Out-Null
-  $state = Join-Path $cache ("newest_" + ($d.asset -replace '[^\w]', '') + ".txt")
+  $state = Join-Path $cache ("newest_" + $d.file + ".txt")
   if ((Test-Path $state) -and ((Get-Date) - (Get-Item $state).LastWriteTime).TotalHours -lt 6) {
     $f = (Get-Content $state -Raw).Trim()
     if ($f -eq $d.file) { return $null }
@@ -1376,7 +1382,7 @@ function Start-Cs2($s, [string[]]$a) {
 # CounterStrikeSharp knows where things are inside one CS2 build. On an older build (a friend's copy, 2026-11-14:
 # 25947352) its calls landed in the wrong place and the game crashed giving a mod weapon. The build FakeDemo was
 # last tested on: raise it at each release (Steam appmanifest_730.acf "buildid")
-$TestedCs2Build = 26598758
+$TestedCs2Build = 26879581
 
 function Cs2-Build($s) {
   $acf = try { Join-Path (Split-Path (Split-Path $s.Cs2Path)) "appmanifest_730.acf" } catch { "" }
@@ -1394,6 +1400,7 @@ function Check-Cs2Build($s) {
 
 function Play($s) {
   Need-Closed
+  $workshop = ($s.MapKind -eq "workshop" -and $s.MapId) -or @(Mod-Ids $s).Count
   # Steam may still be syncing the profile files of the last game
   Retry-Io { Restore-OwnKeys $s }   # before Build-Unfake reads them: a clean profile refreshes the clean copy
   Retry-Io { Install-Cfg $s }
@@ -1408,14 +1415,14 @@ function Play($s) {
       throw $e
     }
   } elseif ((Load-Manifest).Count) { Plugins-Off $s }
-  Start-Cs2 $s (Launch-Args $s)
   # a workshop map or a mod: typed in over netcon once the game is up
-  $workshop = ($s.MapKind -eq "workshop" -and $s.MapId) -or @(Mod-Ids $s).Count
   if (-not $s.Plugins) {
+    Start-Cs2 $s (Launch-Args $s)
     if ($workshop) { Wait-Cs2Start; Load-WorkshopMap $s }
     Log "started without plugins"; return
   }
   try {
+    Start-Cs2 $s (Launch-Args $s)
     Wait-Cs2Start
     Log "CS2 is running. Plugins come out when it closes - keep this running"
     Start-Overlay
@@ -1424,8 +1431,7 @@ function Play($s) {
     Start-Sleep -Seconds 3   # let cs2 release its files
   } finally {
     Get-Process FakeDemoOverlay -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Plugins-Off $s
-    Retry-Io { Restore-OwnKeys $s -AfterSession }
+    try { Plugins-Off $s } finally { Retry-Io { Restore-OwnKeys $s -AfterSession } }
   }
 }
 
@@ -1471,8 +1477,8 @@ function Latest-Release {
 
 # Everything needed to understand a failure on someone else's PC, as one zip on the desktop: the launcher's and
 # the game console's logs, CounterStrikeSharp's logs (kept by Plugins-Off), versions, the newest CS2 crash dumps.
-# settings.json goes without the netcon password. Returns the zip's path
-function Make-Report($s) {
+# settings and exported text logs go without the netcon password. Returns the zip's path
+function Make-Report($s, [string]$destination = [Environment]::GetFolderPath("Desktop")) {
   $tmp = Join-Path $env:TEMP ("fakedemo-report-" + [guid]::NewGuid().ToString("n"))
   New-Item -ItemType Directory -Force $tmp | Out-Null
   try {
@@ -1505,7 +1511,13 @@ function Make-Report($s) {
     }
     $info += @(Get-ChildItem (Join-Path $env:LOCALAPPDATA "CrashDumps") -Filter "cs2*.dmp" -ErrorAction SilentlyContinue | Where-Object LastWriteTime -gt (Get-Date).AddDays(-3) | ForEach-Object { "windows dump: $($_.Name) $($_.LastWriteTime) $([int]($_.Length / 1MB)) MB" })
     Set-Content (Join-Path $tmp "info.txt") $info -Encoding UTF8
-    $zip = Join-Path ([Environment]::GetFolderPath("Desktop")) "FakeDemo-report-$(Get-Date -Format 'yyyyMMdd-HHmm').zip"
+    foreach ($file in Get-ChildItem -LiteralPath $tmp -File -Recurse | Where-Object Extension -in ".txt", ".log", ".csv", ".tsv", ".json") {
+      $text = [IO.File]::ReadAllText($file.FullName)
+      $safe = if ($s.NetconPassword) { $text.Replace($s.NetconPassword, "[redacted]") } else { $text }
+      $safe = $safe -replace '(?im)(-netconpassword[ \t]+|^[ \t]*PASS[ \t]+)(?:"(?:\\.|[^"\\\r\n])*"|[^\s]+)', '$1[redacted]'
+      if ($safe -cne $text) { [IO.File]::WriteAllText($file.FullName, $safe) }
+    }
+    $zip = Join-Path $destination "FakeDemo-report-$(Get-Date -Format 'yyyyMMdd-HHmm').zip"
     if (Test-Path $zip) { Remove-Item $zip }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip, "Optimal", $false, [Text.Encoding]::UTF8)

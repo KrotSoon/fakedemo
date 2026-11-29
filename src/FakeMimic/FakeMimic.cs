@@ -51,11 +51,10 @@ public class Recording
     // the player's health and armor when the recording started: the bot gets the same ("HPAR" section)
     public int Health = 100, Armor;
 
-    // FMR2 = FMR1 + the byte size of each CS2-Bot-Controller struct, so a recording made with
-    // another BotController version is refused instead of replaying garbage. Optional sections follow at
-    // the end, each after its mark: "BUYS" (purchases), then "HIST" (input history). Older FakeMimic
-    // versions stop reading at the first mark they do not know.
+    // FMR2 stores the byte size of each CS2-Bot-Controller struct. FMR1 and early FMR2
+    // use the old subtick layout. Optional sections are tagged so readers can stop at an unknown section.
     const string Magic = "FMR2", MagicV1 = "FMR1", BuysMark = "BUYS", HistoryMark = "HIST", HealthMark = "HPAR";
+    const int LegacySubtickSize = 28;   // Bot Controller < 0.9 used a 32-bit button mask.
 
     static int[] StructSizes() => [Unsafe.SizeOf<ReplayTick>(), Unsafe.SizeOf<SubtickMove>(), Unsafe.SizeOf<ReplayCommandFrame>()];
 
@@ -91,18 +90,20 @@ public class Recording
     {
         using var r = new BinaryReader(File.OpenRead(path));
         var magic = r.ReadString();
+        bool legacySubticks = magic == MagicV1;
         if (magic == Magic)
         {
             var sizes = StructSizes();
-            foreach (var size in sizes)
-                if (r.ReadInt32() != size)
-                    throw new InvalidDataException($"{Path.GetFileName(path)}: recorded with another CS2-Bot-Controller version, re-record it");
+            int tickSize = r.ReadInt32(), subtickSize = r.ReadInt32(), commandSize = r.ReadInt32();
+            legacySubticks = subtickSize == LegacySubtickSize;
+            if (tickSize != sizes[0] || commandSize != sizes[2] || (subtickSize != sizes[1] && !legacySubticks))
+                throw new InvalidDataException($"{Path.GetFileName(path)}: recorded with another CS2-Bot-Controller version, re-record it");
         }
         else if (magic != MagicV1) throw new InvalidDataException($"{path}: not a FakeMimic recording");
         var rec = new Recording { Team = r.ReadInt32() };
         for (int i = r.ReadInt32(); i > 0; i--) rec.Weapons.Add(r.ReadString());
         rec.Ticks = Read<ReplayTick>(r);
-        rec.Subs = Read<SubtickMove>(r);
+        rec.Subs = legacySubticks ? ReadLegacySubticks(r) : Read<SubtickMove>(r);
         rec.Commands = Read<ReplayCommandFrame>(r);
         while (r.BaseStream.Position < r.BaseStream.Length)
         {
@@ -114,6 +115,25 @@ public class Recording
             else break;   // a section of a newer FakeMimic
         }
         return rec;
+    }
+
+    static SubtickMove[] ReadLegacySubticks(BinaryReader r)
+    {
+        var moves = new SubtickMove[r.ReadInt32()];
+        for (int i = 0; i < moves.Length; i++)
+        {
+            moves[i] = new SubtickMove
+            {
+                When = r.ReadSingle(),
+                Button = r.ReadUInt32(),
+                Pressed = r.ReadSingle(),
+                AnalogForward = r.ReadSingle(),
+                AnalogLeft = r.ReadSingle(),
+                PitchDelta = r.ReadSingle(),
+                YawDelta = r.ReadSingle()
+            };
+        }
+        return moves;
     }
 
     // the structs are blittable (sequential, Pack = 4), so they go to disk as raw bytes
