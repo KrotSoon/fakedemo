@@ -57,9 +57,10 @@ Remove-Item $csv, $log, $events -ErrorAction SilentlyContinue
 
 # admin is needed for the ETW trace: one UAC prompt
 $total = $stages.Count * $StageSeconds + 15
-Start-Process $PresentMon -Verb RunAs -WindowStyle Minimized -ArgumentList @(
-  "--process_name", "cs2.exe", "--date_time", "--no_console_stats", "--stop_existing_session",
-  "--timed", $total, "--terminate_after_timed", "--output_file", "`"$csv`"")
+$capture = Start-Process $PresentMon -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList @(
+  "--process_name", "cs2.exe", "--date_time", "--no_console_stats", "--session_name", "FakeDemo-$Session",
+  "--stop_existing_session", "--timed", $total, "--terminate_after_timed", "--terminate_on_proc_exit",
+  "--output_file", "`"$csv`"")
 $t0 = Get-Date
 while (-not (Test-Path $csv)) {
   if (((Get-Date) - $t0).TotalSeconds -gt 60) { throw "PresentMon did not start (UAC declined?)" }
@@ -83,6 +84,10 @@ foreach ($st in $stages) {
 }
 Add-Content $log "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')),end"
 Netcon-Once $s @("fm_note `"frametest: готово`"")
-# PresentMon keeps the CSV locked a while past --timed
-while (Get-Process PresentMon* -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 2 }
+# PresentMon can keep the CSV locked after the timed capture ends.
+$deadline = (Get-Date).AddSeconds(35)
+while (Get-Process -Id $capture.Id -ErrorAction SilentlyContinue) {
+  if ((Get-Date) -ge $deadline) { throw "PresentMon is still running (PID $($capture.Id)); keep the CSV and wait for it to unlock: $csv" }
+  Start-Sleep -Seconds 1
+}
 Write-Host "done: $csv"

@@ -8,6 +8,8 @@
 #   fakedemo.ps1 update      download the newest release from GitHub over this folder
 #   fakedemo.ps1 previews    download workshop map previews (launcher, in background)
 #   fakedemo.ps1 check       write the newest release to Documents\FakeDemo\latest.json (launcher, in background)
+#   fakedemo.ps1 hlae        check for an HLAE update, then open HLAE
+#   fakedemo.ps1 hlae-update check or update the installed HLAE without opening it
 #   fakedemo.ps1 uninstall   plugins off and configs removed from CS2
 #   fakedemo.ps1 migrate -From <old fakedemo folder>   move old recordings / takes to Documents\FakeDemo
 #   fakedemo.ps1 on          plugins on WITHOUT starting the game (advanced: remember to run off)
@@ -785,7 +787,7 @@ public static class VpkTree {
 '@
 
 # What a workshop item is, from the files in its VPK: a map (maps/<name>.vpk) or a mod - weapons, models, sounds
-# for every map (NewGuns: weapons.vdata, 334 models and a 33 KB test map). A map with its own models in the map
+# for every map. A map with its own models in the map
 # stays a map: a mod is content outside maps/ next to no map or only a tiny one. Kept per VPK date.
 $script:WsCache = @{}
 # top folder of a mod's files -> what the list says it changes
@@ -1076,7 +1078,7 @@ function Plugins-On($s) {
 }
 
 # ---------------- workshop mods ----------------
-# A workshop item that is not a map (weapons, models, sounds: NewGuns) is loaded the game's own way:
+# A Workshop add-on with weapons, models or sounds is loaded through the game's add-on system:
 # "map_workshop <mod id> <map>" mounts the mod as an addon above the game's pak01 (its weapons.vdata and models
 # win) and loads the map from the game. Load-Workshop types it in once the console answers.
 # Mounting the VPK as a search path in gameinfo.gi did not work: a loose folder comes after every VPK, the VPK
@@ -1363,15 +1365,73 @@ function Find-Hlae($s) {
   Hlae-FromShortcuts
 }
 
-function Start-Cs2($s, [string[]]$a) {
+function Update-Hlae([string]$exe) {
+  $installedPaths = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ } |
+    ForEach-Object { Join-Path $_ "HLAE\HLAE.exe" }
+  if ($exe -notin $installedPaths) { return }
+
+  $lock = New-Object Threading.Mutex($false, "Local\FakeDemo.HlaeUpdate")
+  $locked = $false
+  $installer = $null
+  try {
+    try { $locked = $lock.WaitOne() }
+    catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (Get-Process -Name cs2, HLAE -ErrorAction SilentlyContinue) {
+      Log "HLAE update skipped: CS2 or HLAE is already running"
+      return
+    }
+
+    $current = [version](Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/advancedfx/advancedfx/releases/latest" -TimeoutSec 6
+    if ($release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw "unexpected HLAE release tag" }
+    $latest = [version]$Matches[1]
+    if ($latest -le $current) { Log "HLAE $current is up to date"; return }
+
+    $asset = $release.assets | Where-Object name -eq "HLAE_Setup.exe" | Select-Object -First 1
+    $url = "https://github.com/advancedfx/advancedfx/releases/download/$($release.tag_name)/HLAE_Setup.exe"
+    if (-not $asset -or $asset.browser_download_url -cne $url -or $asset.digest -notmatch '^sha256:([a-fA-F0-9]{64})$') {
+      throw "official HLAE installer or its SHA-256 is missing"
+    }
+    $hash = $Matches[1]
+    $installer = Join-Path $env:TEMP ("FakeDemo-HLAE-{0}.exe" -f [Guid]::NewGuid())
+    Log "downloading official HLAE installer $latest..."
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer -TimeoutSec 60
+    if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $hash) { throw "HLAE installer SHA-256 mismatch" }
+    if (Get-Process -Name cs2, HLAE -ErrorAction SilentlyContinue) {
+      Log "HLAE update skipped: CS2 or HLAE started during download"
+      return
+    }
+
+    Log "installing HLAE $latest..."
+    $setup = Start-Process -FilePath $installer -ArgumentList "/quiet", "/norestart" -Wait -PassThru
+    if ($setup.ExitCode -notin 0, 3010) { throw "HLAE installer exited with code $($setup.ExitCode)" }
+    $installed = [version](Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+    if ($installed -lt $latest) { throw "HLAE still reports version $installed after setup" }
+    Log "HLAE updated: $current -> $installed"
+  } finally {
+    if ($installer) { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue }
+    if ($locked) { $lock.ReleaseMutex() }
+    $lock.Dispose()
+  }
+}
+
+function Find-HlaeForLaunch($s) {
+  $exe = Find-Hlae $s
+  if (-not $exe) { throw "HLAE not found: install it (advancedfx.org) or set its folder in the launcher" }
+  try { Update-Hlae $exe } catch { Log "WARNING HLAE update failed: $($_.Exception.Message)" }
+  $exe = Hlae-Exe $exe
+  if (-not $exe) { throw "HLAE executable or its CS2 hook is missing after the update check" }
+  $exe
+}
+
+function Start-Cs2($s, [string[]]$a, [string]$hlae) {
   if ($a -notcontains "-insecure") { $a = @("-insecure") + $a }   # the launcher's Watch too
   if (-not $s.Hlae) {
     Log "starting CS2: $($a -join ' ')"
     Start-Process (Join-Path (Steam-Path) "steam.exe") -ArgumentList (@("-applaunch", "730") + $a)
     return
   }
-  $hlae = Find-Hlae $s
-  if (-not $hlae) { throw "HLAE not found: install it (advancedfx.org) or set its folder in the launcher" }
+  if (-not $hlae) { $hlae = Find-HlaeForLaunch $s }
   $cs2 = Join-Path $s.Cs2Path "game\bin\win64\cs2.exe"
   $line = (@("-steam") + $a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
   Log "starting CS2 through HLAE: $line"
@@ -1400,6 +1460,8 @@ function Check-Cs2Build($s) {
 
 function Play($s) {
   Need-Closed
+  # Update HLAE before putting plugins in CS2: the installer can wait for UAC.
+  $hlae = if ($s.Hlae) { Find-HlaeForLaunch $s }
   $workshop = ($s.MapKind -eq "workshop" -and $s.MapId) -or @(Mod-Ids $s).Count
   # Steam may still be syncing the profile files of the last game
   Retry-Io { Restore-OwnKeys $s }   # before Build-Unfake reads them: a clean profile refreshes the clean copy
@@ -1417,12 +1479,12 @@ function Play($s) {
   } elseif ((Load-Manifest).Count) { Plugins-Off $s }
   # a workshop map or a mod: typed in over netcon once the game is up
   if (-not $s.Plugins) {
-    Start-Cs2 $s (Launch-Args $s)
+    Start-Cs2 $s (Launch-Args $s) $hlae
     if ($workshop) { Wait-Cs2Start; Load-WorkshopMap $s }
     Log "started without plugins"; return
   }
   try {
-    Start-Cs2 $s (Launch-Args $s)
+    Start-Cs2 $s (Launch-Args $s) $hlae
     Wait-Cs2Start
     Log "CS2 is running. Plugins come out when it closes - keep this running"
     Start-Overlay
@@ -1525,6 +1587,84 @@ function Make-Report($s, [string]$destination = [Environment]::GetFolderPath("De
   } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+function Report-Endpoint {
+  $url = if ($env:FAKEDEMO_REPORT_URL) { $env:FAKEDEMO_REPORT_URL } else {
+    try { (Get-Content (Join-Path $Here "deps.json") -Raw | ConvertFrom-Json).reportEndpoint } catch { $null }
+  }
+  if ($url -cmatch '^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec\z') { [uri]$url }
+}
+
+function New-ReportSummary($s) {
+  $cs2 = try { Cs2-Build $s } catch { 0 }
+  $hlae = try { $exe = Find-Hlae $s; if ($exe) { (Get-Item -LiteralPath $exe).VersionInfo.FileVersion } } catch { $null }
+  if ($hlae -notmatch '^\d+(\.\d+){1,3}\z') { $hlae = "unknown" }
+  $summary = @(
+    "FakeDemo report 1"
+    "FakeDemo: $Version"
+    "Windows: $([Environment]::OSVersion.Version)"
+    "CS2 build: $(if ($cs2) { $cs2 } else { 'unknown' })"
+    "HLAE: $hlae (enabled: $([bool]$s.Hlae))"
+    "Plugins requested: $([bool]$s.Plugins)"
+    "Pinned plugin versions:"
+  )
+  $summary += (Get-Content (Join-Path $Here "deps.json") -Raw | ConvertFrom-Json).items |
+    ForEach-Object { "  $($_.name): $($_.version)" }
+  $summary += "Recent launcher events:"
+  # Keep only known event labels. Raw messages include paths, console output and launch arguments.
+  $events = foreach ($line in (Get-Content -LiteralPath $LogFile -Tail 100 -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+    if ($line -notmatch '^(\d{2}:\d{2}:\d{2}) (.*)$') { continue }
+    $time = $Matches[1]
+    $event = switch -Regex ($Matches[2]) {
+      '^configs \S+ copied to ' { 'Copied game configs'; break }
+      '^plugins ON \(' { 'Installed plugins'; break }
+      '^plugins OFF, CS2 is clean$' { 'Removed plugins'; break }
+      '^starting CS2 through HLAE:' { 'Requested CS2 launch through HLAE'; break }
+      '^starting CS2:' { 'Requested CS2 launch'; break }
+      '^CS2 is running\.' { 'CS2 was running'; break }
+      '^WARNING CS2 build .* is older than ' { 'CS2 build is older than the tested build'; break }
+      '^WARNING game console (not reachable|never answered):' { 'Game console did not respond'; break }
+      '^ERROR: HLAE not found:' { 'HLAE executable was missing'; break }
+      '^ERROR: ' { 'Launcher reported an error'; break }
+    }
+    if ($event) { "  $time $event" }
+  }
+  if ($events) { $summary += $events | Select-Object -Last 25 } else { $summary += "  No recognized events" }
+  $summary -join "`n"
+}
+
+function Start-ReportUpload([uri]$endpoint, [string]$summary) {
+  Add-Type -AssemblyName System.Net.Http
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $handler = [Net.Http.HttpClientHandler]::new()
+  $handler.MaxAutomaticRedirections = 1    # Apps Script returns the result at script.googleusercontent.com
+  $client = [Net.Http.HttpClient]::new($handler)
+  $body = [Net.Http.StringContent]::new($summary, [Text.Encoding]::UTF8, "text/plain")
+  try {
+    $client.Timeout = [TimeSpan]::FromSeconds(20)
+    $client.MaxResponseContentBufferSize = 64KB
+    @{ Client = $client; Body = $body; Task = $client.PostAsync($endpoint, $body) }
+  } catch { $body.Dispose(); $client.Dispose(); throw }
+}
+
+function Read-ReportReceipt($upload) {
+  try {
+    $response = $upload.Task.GetAwaiter().GetResult()
+    try {
+      if (-not $response.IsSuccessStatusCode) { throw "приёмник вернул HTTP $([int]$response.StatusCode)" }
+      $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      $result = try { $body | ConvertFrom-Json } catch { $null }
+      if ($result.ok -is [bool] -and $result.ok -and $result.id -is [string] -and $result.id -cmatch '^[0-9a-f]{20}\z') {
+        return $result.id
+      }
+      switch ($result.error) {
+        "limit" { throw "дневной лимит приёмника исчерпан" }
+        "busy" { throw "приёмник занят, попробуй позже" }
+        default { throw "приёмник не подтвердил получение" }
+      }
+    } finally { $response.Dispose() }
+  } finally { $upload.Body.Dispose(); $upload.Client.Dispose() }
+}
+
 # why the release check failed, in words for the launcher
 function Check-Error($e) {
   while ($e.InnerException -and $e -is [Management.Automation.MethodInvocationException]) { $e = $e.InnerException }
@@ -1576,6 +1716,12 @@ if ($MyInvocation.InvocationName -ne '.') {
     $s = Load-Settings
     switch ($Command) {
       "play"      { Save-Settings $s; Play $s }
+      "hlae"      { $exe = Find-HlaeForLaunch $s; Start-Process $exe -WorkingDirectory (Split-Path $exe) }
+      "hlae-update" {
+        $exe = Find-Hlae $s
+        if (-not $exe) { throw "HLAE not found" }
+        Update-Hlae $exe
+      }
       "on"        { Install-Cfg $s; Plugins-On $s; Log "plugins stay ON: start CS2 only with -insecure, run 'off' before normal play" }
       "off"       { Plugins-Off $s }
       "cfg"       { Install-Cfg $s }

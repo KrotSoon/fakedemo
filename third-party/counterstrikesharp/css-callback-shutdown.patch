@@ -1,0 +1,14 @@
+diff --git a/src/core/managers/con_command_manager.cpp b/src/core/managers/con_command_manager.cpp
+index 2395b71..05cd38a 100644
+--- a/src/core/managers/con_command_manager.cpp
++++ b/src/core/managers/con_command_manager.cpp
+@@ -253,7 +253,9 @@ void ConCommandManager::OnShutdown()
+     m_hooks.Clear();
+ 
+     globals::callbackManager.ReleaseCallback(m_global_cmd.callback_pre);
++    m_global_cmd.callback_pre = nullptr;
+     globals::callbackManager.ReleaseCallback(m_global_cmd.callback_post);
++    m_global_cmd.callback_post = nullptr;
+ }
+ 
+ void CommandCallback(const CCommandContext& context, const CCommand& command)

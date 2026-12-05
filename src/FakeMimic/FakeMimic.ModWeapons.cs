@@ -1,8 +1,8 @@
-// Weapons of a workshop mod (NewGuns: a crossbow, a minigun, an RPG... as subclasses in its weapons.vdata) in the
+// Weapons defined as subclasses in a Workshop add-on's weapons.vdata appear in the
 // H menu: Modules > Mod weapons, by category, a click gives it. The lists are modweapons_<item id>.txt next to the
 // plugin, put there by the launcher for the mods that are on (from game\mods\<id>.txt, one per known mod):
 //   category|vdata name|name in the menu|the game's class it is made on
-// GiveNamedItem does not take a subclass name ("weapon_crossbow" gave nothing): the class it is made on is given
+// GiveNamedItem takes the base weapon class, which is given
 // and turned into the subclass with the ChangeSubclass input, the way knives are.
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
@@ -13,16 +13,12 @@ namespace FakeMimic;
 
 public partial class FakeMimic
 {
-    // Model: a model of the mod the subclass does not name itself (NewGuns' explosive rifle inherits the plain AUG in
-    // weapons.vdata; its weapon_rif_aug_he.vmdl is in the mod but set by the mod's server logic, which it lacks).
-    // Optional 5th field of a list line; precached with the map and set on the weapon after the subclass change
+    // The optional fifth field overrides the subclass model after ChangeSubclass.
     record ModWeapon(string Category, string Name, string Title, string Base, string Model = "");
 
     readonly List<ModWeapon> _modWeapons = new();
 
-    // sound event files of the mods ("sounds|soundevents/x.vsndevts" lines of the lists): on a map that is not the
-    // mod's own the game does not load them, and the guns that use the mod's sounds (NewGuns' AR2, plasma pistol,
-    // flamethrower) fired silently. Precached with the map, as the models are
+    // The list can declare sound events to precache with the map alongside models.
     readonly List<string> _modResources = new();
 
     void LoadModWeapons()
@@ -62,7 +58,6 @@ public partial class FakeMimic
         if (p.PlayerPawn.Value is not { IsValid: true } pawn || !p.PawnIsAlive) { Tell("you must be alive"); return; }
         // one main gun and one pistol (grenades and the rest stack): what is in the slot goes, before the gift for the
         // base class's slot (or the game drops the new one), after the subclass change for the slot it really has
-        // (NewGuns' sawed-off is made on the shotgun but is a pistol)
         void Clear(gear_slot_t slot, nint keep)
         {
             if (slot is not (gear_slot_t.GEAR_SLOT_RIFLE or gear_slot_t.GEAR_SLOT_PISTOL)) return;
@@ -70,7 +65,6 @@ public partial class FakeMimic
                 if (old is { IsValid: true } && old.Handle != keep && old.As<CCSWeaponBase>().VData?.GearSlot == slot) old.Remove();
         }
         // the game keeps one of a class (a grenade, the knife): the one there would make the gift fail
-        // (the car bomb is an incendiary, the defibrillator a knife)
         if (w.Base == "weapon_c4" && p.TeamNum == 3) { Tell($"{w.Title}: terrorists only (the game takes C4 things off a CT)"); return; }
         foreach (var old in pawn.WeaponServices?.MyWeapons.Select(h => h.Value).ToList() ?? new())
             if (old is { IsValid: true } && (old.DesignerName == w.Base || w.Base == "weapon_knife" && IsKnife(old.DesignerName))) old.Remove();
@@ -85,7 +79,7 @@ public partial class FakeMimic
         var given = p.GiveNamedItem(w.Base);
         if (given == 0) { Tell($"{w.Title}: {w.Base} not given"); return; }
         var weapon = new CCSWeaponBase(given);
-        // the skins leave it alone: they would turn the defibrillator back into the chosen knife
+        // Keep skin processing from overriding the subclass.
         _modGiven.Add(weapon.Index);
         weapon.AcceptInput("ChangeSubclass", value: w.Name);
         SetModWeaponModel(weapon, w);
@@ -150,7 +144,7 @@ public partial class FakeMimic
         return given;
     }
 
-    // after the subclass change has taken (it sets the vdata's model)
+    // Apply the override after the subclass change sets the model from weapons.vdata.
     void SetModWeaponModel(CBasePlayerWeapon weapon, ModWeapon w)
     {
         if (w.Model == "") return;

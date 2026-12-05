@@ -471,19 +471,15 @@ public partial class FakeMimic
         if (_setAttributeFailed) Say(p, "skins do not work in this CS2 version yet (signature), see the log");
         var set = Load(rec);
         var items = new List<MenuItem>();
-        // yours: a row for each gun you carry, the one in hand first (the whole list is behind "All weapons");
-        // a bot has nothing to look at, it gets the list
-        if (rec == null)
+        var owner = rec == null ? p : _replays.FirstOrDefault(r => r.Name == rec)?.Bot;
+        foreach (var gun in GunsCarried(owner))
+            items.Add(new($"{gun.Name} ›", pl => GunPaintsMenu(pl, rec, gun, 0, player => SkinsMenu(player, rec)))
+                { Value = GunValue(set, gun) });
+        if (rec == null && items.Count == 0)
+            items.Add(new("No guns on you", pl => Say(pl, "pick up or buy a gun and open Skins again; or All weapons")) { Faded = true });
+        items.Add(new("All weapons ›", pl => GunsMenu(pl, rec, 0))
         {
-            var carried = GunsCarried(p);
-            foreach (var gun in carried)
-                items.Add(new($"{gun.Name} ›", pl => GunMenu(pl, rec, gun, inHand: true)) { Value = GunValue(set, gun) });
-            if (carried.Count == 0)
-                items.Add(new("No guns on you", pl => Say(pl, "pick up or buy a gun and open Skins again; or All weapons")) { Faded = true });
-        }
-        items.Add(new(rec == null ? "All weapons ›" : "Weapons ›", pl => GunsMenu(pl, rec, 0))
-        {
-            Value = set.Guns.Count > 0 ? $"{set.Guns.Count} set" : "", Divider = rec == null,
+            Value = set.Guns.Count > 0 ? $"{set.Guns.Count} set" : "", Divider = items.Count > 0,
         });
         items.Add(new("Knife ›", pl => KnifeMenu(pl, rec)) { Value = set.Knife == 0 ? "default" : KnifeName(set) });
         items.Add(new("Gloves ›", pl => GloveMenu(pl, rec)) { Value = set.Gloves == 0 ? "default" : GlovesName(set) });
@@ -509,7 +505,7 @@ public partial class FakeMimic
             Say(pl, $"{Whose(rec)} skins reset (gloves and agent: on the next spawn)");
             SkinsMenu(pl, rec);
         }, Accent: true));
-        Show(p, new Menu(rec == null ? "Your skins" : $"Skins of '{rec}'", items, Back: rec == null ? MainMenu : pl => RecordingMenu(pl, rec)));
+        Show(p, new Menu(rec == null ? "Your skins" : $"Skins of '{rec}'", items, Back: rec == null ? ModulesMenu : pl => RecordingMenu(pl, rec)));
     }
 
     string KnifeName(SkinSet s) =>
@@ -518,15 +514,17 @@ public partial class FakeMimic
     string GlovesName(SkinSet s) =>
         (_gloves.FirstOrDefault(g => g.Def == s.Gloves)?.Name ?? s.Gloves.ToString()) + (_paintNames.TryGetValue(s.GlovesPaint, out var n) ? $" | {n}" : "");
 
-    // the guns with skins that the player has, in slot order: main gun, then pistol (or Zeus); two, so the screen fits
-    List<SkinItem> GunsCarried(CCSPlayerController p)
+    // Two carried weapons fit on the screen. Put the active one first, then use slot order.
+    List<SkinItem> GunsCarried(CCSPlayerController? p)
     {
+        if (p is not { IsValid: true }) return new();
         var ws = p.PlayerPawn.Value?.WeaponServices;
         if (ws == null) return new();
+        var active = ws.ActiveWeapon.Value?.AttributeManager.Item.ItemDefinitionIndex;
         return ws.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true })
             .Select(w => _guns.FirstOrDefault(g => g.Def == w!.AttributeManager.Item.ItemDefinitionIndex))
             .OfType<SkinItem>().DistinctBy(g => g.Def)
-            .OrderBy(g => g.Weapon == "weapon_taser" ? 2 : Pistols.Contains(g.Weapon) ? 1 : 0)
+            .OrderBy(g => g.Def == active ? -1 : g.Weapon == "weapon_taser" ? 2 : Pistols.Contains(g.Weapon) ? 1 : 0)
             .Take(2).ToList();
     }
 
@@ -537,7 +535,8 @@ public partial class FakeMimic
     void GunsMenu(CCSPlayerController p, string? rec, int page)
     {
         var set = Load(rec);
-        var entries = _guns.Select(g => new MenuItem($"{g.Name} ›", pl => GunMenu(pl, rec, g))
+        var entries = _guns.Select(g => new MenuItem($"{g.Name} ›",
+            pl => GunPaintsMenu(pl, rec, g, 0, player => GunsMenu(player, rec, page)))
         {
             Value = set.Guns.ContainsKey(g.Def) ? GunValue(set, g) : "",
         }).ToList();
@@ -553,18 +552,14 @@ public partial class FakeMimic
         Say(p, $"{gun.Name}: {(kit == 0 ? "default" : _paintNames.GetValueOrDefault(kit, kit.ToString()))}");
     }
 
-    // One gun / the knife / the gloves / the agent: once one is set, its row opens its settings (the skin and
-    // what it is behind their own rows, wear, StatTrak); with nothing set it opens the list to pick from.
-    // A pick in a list comes back to the settings screen.
-    void GunMenu(CCSPlayerController p, string? rec, SkinItem gun, bool inHand = false)
+    void GunMenu(CCSPlayerController p, string? rec, SkinItem gun, Action<CCSPlayerController> back)
     {
         var set = Load(rec);
         var cur = set.Guns.GetValueOrDefault(gun.Def);
-        if (cur == 0) { GunPaintsMenu(p, rec, gun, 0, inHand); return; }
-        void Again(CCSPlayerController pl) => GunMenu(pl, rec, gun, inHand);
-        Show(p, new Menu($"{gun.Name}: {Whose(rec)}", new List<MenuItem>
+        if (cur == 0) { back(p); return; }
+        void Again(CCSPlayerController pl) => GunMenu(pl, rec, gun, back);
+        Show(p, new Menu($"{gun.Name} settings: {Whose(rec)}", new List<MenuItem>
         {
-            new("Skin ›", pl => GunPaintsMenu(pl, rec, gun, 0, inHand)) { Value = _paintNames.GetValueOrDefault(cur, cur.ToString()) },
             WearRow(set.WearOf(gun.Def), (pl, w) =>
             {
                 var s = Load(rec); s.GunWear[gun.Def] = w; Save(rec, s);
@@ -580,23 +575,25 @@ public partial class FakeMimic
                 Again(pl);
             }),
             new("No skin", pl => { SetGun(pl, rec, gun, 0); Again(pl); }, Accent: true),
-        }, Back: inHand ? pl => SkinsMenu(pl, rec) : pl => GunsMenu(pl, rec, 0)));
+        }, Back: back));
     }
 
     // the skins of one gun: search in them, then the skins. text: only the skins with it
-    void GunPaintsMenu(CCSPlayerController p, string? rec, SkinItem gun, int page, bool inHand = false, string text = "")
+    void GunPaintsMenu(CCSPlayerController p, string? rec, SkinItem gun, int page,
+        Action<CCSPlayerController> back, string text = "")
     {
         var set = Load(rec);
         var cur = set.Guns.GetValueOrDefault(gun.Def);
-        void Again(CCSPlayerController pl, int pg) => GunPaintsMenu(pl, rec, gun, pg, inHand, text);
+        void Again(CCSPlayerController pl, int pg) => GunPaintsMenu(pl, rec, gun, pg, back, text);
         var entries = new List<MenuItem>();
         var paints = Shown(_gunPaints.GetValueOrDefault(gun.Def) ?? new())
             .Where(x => text == "" || x.Shown.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
         entries.Add(text == ""
-            ? new("Search…", pl => AskText(pl, $"{gun.Name} skin (part of the name)", (pl2, t) => GunPaintsMenu(pl2, rec, gun, 0, inHand, t), raw: true))
-            : new($"Search: '{text}' ({paints.Count}) ✕", pl => GunPaintsMenu(pl, rec, gun, 0, inHand)));
-        entries.AddRange(paints.Select(x => new MenuItem(x.Shown, pl => { SetGun(pl, rec, gun, x.P.Kit); GunMenu(pl, rec, gun, inHand); }) { On = cur == x.P.Kit }));
-        Action<CCSPlayerController> back = cur != 0 ? pl => GunMenu(pl, rec, gun, inHand) : inHand ? pl => SkinsMenu(pl, rec) : pl => GunsMenu(pl, rec, 0);
+            ? new("Search…", pl => AskText(pl, $"{gun.Name} skin (part of the name)", (pl2, t) => GunPaintsMenu(pl2, rec, gun, 0, back, t), raw: true))
+            : new($"Search: '{text}' ({paints.Count}) ✕", pl => GunPaintsMenu(pl, rec, gun, 0, back)));
+        if (cur != 0)
+            entries.Add(new("Settings ›", pl => GunMenu(pl, rec, gun, player => Again(player, page))) { Value = GunValue(set, gun) });
+        entries.AddRange(paints.Select(x => new MenuItem(x.Shown, pl => { SetGun(pl, rec, gun, x.P.Kit); back(pl); }) { On = cur == x.P.Kit }));
         ShowPaged(p, $"{gun.Name}: {Whose(rec)}", entries, page, Again, back);
     }
 

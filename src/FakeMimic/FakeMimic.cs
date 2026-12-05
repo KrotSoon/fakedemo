@@ -222,7 +222,7 @@ public partial class FakeMimic : BasePlugin
         RegisterListener<Listeners.OnTick>(() => { _perf.Begin(); try { OnTick(); } finally { _perf.End(); } });
         RegisterListener<Listeners.OnMapStart>(_ =>
         {
-            _recName = null; _replays.Clear(); _menu = null; _hud = null;
+            _recName = null; _replays.Clear(); _botsPreparingModels.Clear(); _menu = null; _hud = null;
             // create the (hidden) HUD while the map loads: the first creation loads the panorama
             // layout and froze the game for ~0.5 s when it happened on the first H press
             AddTimer(2f, () => Hud());
@@ -236,6 +236,7 @@ public partial class FakeMimic : BasePlugin
         LoadCollidePrefs();
         LoadModels();
         InitSkins();
+        PerfSpikes.Time("fm", "load: weapon selection", InitWeaponSelection);
         if (hotReload)
         {
             AddTimer(1f, TakeOverRespawn);   // no map start after a hot reload
@@ -333,9 +334,17 @@ public partial class FakeMimic : BasePlugin
         if (++r.WrongWeapon < WrongWeaponTicks) return;
         // a bought weapon reaches the bot's inventory some ticks after it was given: looked for every tick
         var ws = r.Bot!.PlayerPawn.Value?.WeaponServices;
-        var weapon = ws?.MyWeapons.Select(h => h.Value)
-            .FirstOrDefault(w => w is { IsValid: true } && w.AttributeManager.Item.ItemDefinitionIndex == tick.WeaponDefIndex);
-        if (ws == null || r.WrongWeapon > WrongWeaponTicks + SelectTries) return;
+        if (ws == null) return;
+        CBasePlayerWeapon? weapon = null;
+        foreach (var handle in ws.MyWeapons)
+        {
+            var item = handle.Value;
+            if (item is not { IsValid: true } || item.AttributeManager.Item.ItemDefinitionIndex != tick.WeaponDefIndex)
+                continue;
+            weapon = item;
+            break;
+        }
+        if (r.WrongWeapon > WrongWeaponTicks + SelectTries) return;
         // the recording holds a gun the bot never got: a purchase without item_purchase or a weapon picked up
         // from the ground. Given once, as a purchase; the next ticks select it
         if (weapon == null)
@@ -377,20 +386,30 @@ public partial class FakeMimic : BasePlugin
         return buys.OrderBy(b => b.Tick).ToList();
     }
 
-    static MemoryFunctionVoid<nint, nint, int>? _selectItem;
-    static bool _selectItemFailed;
+    MemoryFunctionVoid<nint, nint, int>? _selectItem;
 
-    void SelectItem(CPlayer_WeaponServices ws, CBasePlayerWeapon weapon)
+    void InitWeaponSelection()
     {
-        if (_selectItemFailed) return;
         try
         {
-            _selectItem ??= new MemoryFunctionVoid<nint, nint, int>(SelectItemSignature());
-            _selectItem.Invoke(ws.Handle, weapon.Handle, 0);
+            // Resolve the signature during plugin load, before the first replay needs to switch weapons.
+            _selectItem = new MemoryFunctionVoid<nint, nint, int>(SelectItemSignature());
         }
         catch (Exception e)
         {
-            _selectItemFailed = true;   // once: a wrong signature after a CS2 update must not repeat every tick
+            Logger.LogError("weapon switch during replay unavailable: {Error}", e.Message);
+        }
+    }
+
+    void SelectItem(CPlayer_WeaponServices ws, CBasePlayerWeapon weapon)
+    {
+        try
+        {
+            _selectItem?.Invoke(ws.Handle, weapon.Handle, 0);
+        }
+        catch (Exception e)
+        {
+            _selectItem = null;   // a failed call must not repeat every tick
             Logger.LogError("weapon switch during replay unavailable: {Error}", e.Message);
         }
     }
@@ -707,6 +726,7 @@ public partial class FakeMimic : BasePlugin
     int _loopGen;        // a newer start / stop cancels the pending restart
     bool _looping;       // between two passes the bots stand, but playing is still on
     bool _starting;      // Go was called, the replays start after StartDelay
+    HashSet<int> _botsPreparingModels = new();
 
     string BotsPrefsPath => Path.Combine(FakeDemoPaths.Root, "bots.txt");
 
@@ -729,7 +749,7 @@ public partial class FakeMimic : BasePlugin
         if (!_loop || _replays.Count == 0) return msg;
         var gen = _loopGen;
         _looping = true;
-        var seconds = _replays.Max(r => (Math.Max(0, r.Edits.OffsetTicks) + Prepare(r.Rec, r.Edits).Ticks.Length) / (float)TicksPerSecond);
+        var seconds = _replays.Max(r => (Math.Max(0, r.Edits.OffsetTicks) + PreparedTickCount(r.Rec, r.Edits)) / (float)TicksPerSecond);
         AddTimer(StartDelay + seconds + LoopPause, () =>
         {
             if (gen != _loopGen || !_loop) return;
@@ -771,6 +791,7 @@ public partial class FakeMimic : BasePlugin
         _looping = false;
         _starting = true;
         _replays.RemoveAll(r => r.Bot is not { IsValid: true });
+        var preparingModels = _botsPreparingModels = _replays.Select(r => r.Bot!.Slot).ToHashSet();
         ClearPaths();
         PerfSpikes.Time("fm", "start: clear map", ClearMap);   // the map as it was before the last run
         var bc = _bc;
@@ -786,7 +807,17 @@ public partial class FakeMimic : BasePlugin
             }
         });
         var replays = _replays.ToList();
-        AddTimer(ModelDelay, () => PerfSpikes.Time("fm", "start: models and skins", () => { foreach (var r in replays) { ApplyModel(r.Bot!, r.Edits); ApplySkins(r.Bot!, r.Edits); } }));
+        AddTimer(ModelDelay, () =>
+        {
+            try
+            {
+                PerfSpikes.Time("fm", "start: models and skins", () =>
+                {
+                    foreach (var r in replays) { ApplyModel(r.Bot!, r.Edits); ApplySkins(r.Bot!, r.Edits); }
+                });
+            }
+            finally { preparingModels.Clear(); }
+        });
         // two bots a tick: every bot's weapons with skins in one tick took up to 61 ms (a stutter at each loop start)
         for (var i = 0; i < replays.Count; i += WeaponBotsPerTick)
         {
@@ -903,12 +934,19 @@ public partial class FakeMimic : BasePlugin
 
     string Rename(string from, string to)
     {
-        if (!File.Exists(PathOf(from))) return $"no recording '{from}'";
-        if (File.Exists(PathOf(to))) return $"'{to}' already exists";
+        Rename(from, to, out var message);
+        return message;
+    }
+
+    bool Rename(string from, string to, out string message)
+    {
+        if (!File.Exists(PathOf(from))) { message = $"no recording '{from}'"; return false; }
+        if (File.Exists(PathOf(to))) { message = $"'{to}' already exists"; return false; }
         File.Move(PathOf(from), PathOf(to));
         if (File.Exists(EditsPathOf(from))) File.Move(EditsPathOf(from), EditsPathOf(to));
         foreach (var r in _replays.Where(r => r.Name == from)) r.Name = to;
-        return $"renamed to '{to}'";
+        message = $"renamed to '{to}'";
+        return true;
     }
 
     string Describe(string name)
@@ -1222,6 +1260,7 @@ public partial class FakeMimic : BasePlugin
         _captureFor = null;
         _capturing = false;
         _menu = null;
+        ClearTextPrompt();
         if (_grid != 0) SetGrid(0);
         SetDigits(false);
         var overlay = _inOverlay;
@@ -1448,36 +1487,49 @@ public partial class FakeMimic : BasePlugin
     }
 
     string? _picking;   // title of the screen whose row is being run
+    Menu? _pickedMenu;
 
     // the action may open another screen (Show keeps the menu and replays the entrance) or the same one
     // again (updated in place); if it shows none (an action, a name asked in chat), the menu closes
     void Run(CCSPlayerController p, Action<CCSPlayerController> action)
     {
-        _picking = _menu?.Title;
+        _pickedMenu = _menu;
+        _picking = _pickedMenu?.Title;
         _menu = null;
-        _awaitText = null;   // a chat question belongs to the screen it was asked on
+        ClearTextPrompt();
         try { action(p); }
-        finally { _picking = null; }
+        finally { _picking = null; _pickedMenu = null; }
         if (_menu == null) CloseMenu(p);
     }
 
     bool _awaitRaw;   // free text (a note), not a name
 
     string? _askPrompt;   // shown above the text field of the menu window
+    Action<CCSPlayerController>? _textReturn;
 
     // In the menu window the question is a screen of its own with a text field (Enter sends fm_text); in
     // the HUD the answer is typed in chat
     void AskText(CCSPlayerController p, string prompt, Action<CCSPlayerController, string> then, bool raw = false)
     {
-        _awaitText = then;
-        _awaitRaw = raw;
-        _askPrompt = prompt;
-        if (!Overlay) { Say(p, prompt + " (type it in chat, empty = cancel)"); return; }
-        Show(p, new Menu(prompt, new List<MenuItem> { new("Cancel", pl => { Say(pl, "cancelled"); MainMenu(pl); }) }));
-        _askScreen = _menu;
+        var source = _pickedMenu;
+        void Return(CCSPlayerController pl)
+        {
+            if (source == null) MainMenu(pl);
+            else Show(pl, source);
+        }
+        void Cancel(CCSPlayerController pl) { Say(pl, "cancelled"); Return(pl); }
+
+        SetTextPrompt(prompt, then, raw, Return);
+        Show(p, new Menu(prompt, new List<MenuItem> { new("Cancel", Cancel) }, Back: Cancel));
+        if (!Overlay) Say(p, prompt + " (type it in chat, empty = cancel)");
     }
 
-    Menu? _askScreen;
+    void SetTextPrompt(string prompt, Action<CCSPlayerController, string> then, bool raw, Action<CCSPlayerController> onReturn)
+    {
+        (_awaitText, _awaitRaw, _askPrompt, _textReturn) = (then, raw, prompt, onReturn);
+    }
+
+    void ClearTextPrompt() => (_awaitText, _askPrompt, _textReturn) = (null, null, null);
 
     HookResult OnSay(CCSPlayerController? p, CommandInfo cmd)
     {
@@ -1497,15 +1549,14 @@ public partial class FakeMimic : BasePlugin
     void Answer(CCSPlayerController p, string text)
     {
         var then = _awaitText!;
-        _awaitText = null;
-        var screen = _askScreen;
-        var asked = screen != null && _menu == screen;
-        _askScreen = null;
+        var screen = _menu;
+        var onReturn = _textReturn;
         // names: only latin letters, digits, _ and - (also used as file and folder names)
         var clean = _awaitRaw ? text : new string(text.Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-').ToArray());
-        if (clean.Length == 0) { Say(p, "cancelled"); if (asked) MainMenu(p); return; }
+        ClearTextPrompt();
+        if (clean.Length == 0) { Say(p, "cancelled"); onReturn?.Invoke(p); return; }
         then(p, clean);
-        if (asked && _menu == screen) CloseMenu(p);   // the answer opened no screen of its own
+        if (_menu == screen) onReturn?.Invoke(p);
     }
 
     // Folder on top (recent folders as segments), then one big button for what to do now (record, or stop
@@ -1547,7 +1598,7 @@ public partial class FakeMimic : BasePlugin
             Choose = (pl, i) =>
             {
                 if (i == 0) Say(pl, Halt());
-                else if (assigned == 0) Say(pl, "no bots assigned: Movements › a movement › Play on T/CT bot");
+                else if (assigned == 0) Say(pl, "no bots assigned: Movements › a movement › Assign to a bot");
                 else
                 {
                     SetLoop(i == 2);
@@ -1631,8 +1682,11 @@ public partial class FakeMimic : BasePlugin
         File.WriteAllLines(RecentPath, RecentFolders());
     }
 
-    void NewFolder(CCSPlayerController p) => AskText(p, "folder name (one moment = one folder)",
-        (pl, n) => { SetFolder(n); Say(pl, $"folder: {n}"); MainMenu(pl); });
+    void NewFolder(CCSPlayerController p) => NewFolder(p, MainMenu);
+
+    void NewFolder(CCSPlayerController p, Action<CCSPlayerController> back) =>
+        AskText(p, "folder name (one moment = one folder)",
+            (pl, n) => { SetFolder(n); Say(pl, $"folder: {n}"); back(pl); });
 
     // a name is optional: 1 records under the next free default name (m1, m2, ...), or a name typed in
     // chat while this screen is open starts the recording under that name
@@ -1645,7 +1699,7 @@ public partial class FakeMimic : BasePlugin
             if (_menu != null) CloseMenu(pl);   // typed in chat: the menu is still open
         }
         // set before Show: the menu window draws a text field for it
-        (_awaitText, _awaitRaw, _askPrompt) = (Record, false, "or type your own name");
+        SetTextPrompt("or type your own name", Record, false, MainMenu);
         Show(p, new Menu("New movement", new List<MenuItem>
         {
             new($"Record as '{name}'", pl => Record(pl, name)),
@@ -1657,10 +1711,10 @@ public partial class FakeMimic : BasePlugin
     // Rename / Delete act on the current folder. A rename takes its demos along (takes/<map>/<folder> and
     // the folder in takes.json, or Demos lost them); a delete sends the movements to the Recycle Bin and
     // leaves the demos (they still play with Watch)
-    void RenameFolder(CCSPlayerController p) => AskText(p, $"new name for folder '{_category}'", (pl, n) =>
+    void RenameFolder(CCSPlayerController p, int page) => AskText(p, $"new name for folder '{_category}'", (pl, n) =>
     {
         Say(pl, RenameFolder(_category, n));
-        CategoriesMenu(pl);
+        CategoriesMenu(pl, page);
     });
 
     string RenameFolder(string from, string to)
@@ -1717,8 +1771,8 @@ public partial class FakeMimic : BasePlugin
     {
         var entries = new List<MenuItem>
         {
-            new("+ New folder", NewFolder),
-            new($"Rename '{_category}'", RenameFolder),
+            new("+ New folder", pl => NewFolder(pl, player => CategoriesMenu(player, page))),
+            new($"Rename '{_category}'", pl => RenameFolder(pl, page)),
             new($"Delete '{_category}'", DeleteFolderMenu),
         };
         entries.AddRange(Categories().Select(c => new MenuItem(c, pl => { SetFolder(c); Say(pl, $"folder: {c}"); MainMenu(pl); })
@@ -1752,17 +1806,27 @@ public partial class FakeMimic : BasePlugin
 
     void RecordingMenu(CCSPlayerController p, string name)
     {
+        var team = _replays.FirstOrDefault(r => r.Name == name && r.Bot is { IsValid: true })?.Bot?.TeamNum;
         Show(p, new Menu(Describe(name), new List<MenuItem>
         {
-            new("Play on a bot (T / CT, model)", pl => PlayOnBotMenu(pl, name)),
+            new("Assign to a bot", _ => { })
+            {
+                Kind = ApiRowKind.Choice, Options = new[] { "T", "CT" }, Selected = team is 2 or 3 ? team.Value - 2 : -1,
+                Choose = (pl, i) => AssignDefaultBot(pl, name, i == 0 ? "t" : "ct"),
+            },
+            new("Choose bot model ›", pl => PlayOnBotMenu(pl, name)),
             new("Skins of its bot ›", pl => SkinsMenu(pl, name)) { Value = EditsOf(name).Skins == "" ? "" : "on" },
             new($"Timing: {DescribeOffset(EditsOf(name).OffsetTicks)}", pl => TimingMenu(pl, name)),
             new("Path and death", pl => PathMenu(pl, name)),
             new("Re-record (keep settings, skins)", pl => ReRecord(pl, name)),
-            new("Rename", pl => AskText(pl, "new name", (pl2, n) => { Say(pl2, Rename(name, n)); RecordingsMenu(pl2); })),
+            new("Rename", pl => AskText(pl, "new name", (pl2, n) =>
+            {
+                var renamed = Rename(name, n, out var result);
+                Say(pl2, result);
+                RecordingMenu(pl2, renamed ? n : name);
+            })),
             new("Delete", pl => { Say(pl, Delete(name)); RecordingsMenu(pl); }, Accent: true),
-            new("← Back", RecordingsMenu),
-        }));
+        }, Back: RecordingsMenu));
     }
 
     [ConsoleCommand("fm_menu", "fm_menu - open / close the FakeMimic menu")]
@@ -1770,7 +1834,18 @@ public partial class FakeMimic : BasePlugin
     {
         var p = caller ?? LocalHuman();
         if (p == null) return;
-        if (_menu != null) { _awaitText = null; CloseMenu(p); } else MainMenu(p);
+        if (_menu != null) CloseMenu(p); else MainMenu(p);
+    }
+
+    [ConsoleCommand("fm_back", "fm_back - cancel input, go back, or close the main menu")]
+    public void CmdBack(CCSPlayerController? caller, CommandInfo cmd)
+    {
+        if (_menu is not { } menu || (caller ?? LocalHuman()) is not { } p) return;
+        if (_awaitText != null) { Answer(p, ""); return; }
+        if (_settingsOpen) { ShowSettings(false); return; }
+        if (_grid != 0) { SetGrid(0); return; }
+        if (menu.Main) { CloseMenu(p); return; }
+        Run(p, menu.Back ?? menu.Items.LastOrDefault(item => item.Text == "← Back")?.Pick ?? MainMenu);
     }
 
     [ConsoleCommand("fm_k1", "")] public void K1(CCSPlayerController? c, CommandInfo _) => PickFor(c, 1);
@@ -1878,7 +1953,7 @@ public partial class FakeMimic : BasePlugin
     public void CmdBots(CCSPlayerController? caller, CommandInfo cmd)
     {
         if (_replays.Any(r => r.Running) || _looping || _starting) { Tell(caller, "Bots stopped", Halt()); return; }
-        if (!_replays.Any(r => r.Bot is { IsValid: true })) { Tell(caller, "No bots assigned", "no bots assigned: Movements › a movement › Play on T/CT bot"); return; }
+        if (!_replays.Any(r => r.Bot is { IsValid: true })) { Tell(caller, "No bots assigned", "no bots assigned: Movements › a movement › Assign to a bot"); return; }
         Tell(caller, _loop ? "Bots: loop" : "Bots: once", Play());
         _api?.RaiseBotsStarted();
     }

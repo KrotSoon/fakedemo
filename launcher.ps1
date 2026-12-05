@@ -509,9 +509,19 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
           <TextBlock x:Name="TkSearchHint" Text="&#x2315;  Демка, карта, папка, бот, заметка" IsHitTestVisible="False" Foreground="#60FFFFFF"
                      FontSize="14" Margin="12,0,0,0" VerticalAlignment="Center"/>
         </Grid>
-        <ScrollViewer x:Name="TkScroll" Margin="0,10,-8,0" Height="430" VerticalScrollBarVisibility="Auto" Focusable="False">
-          <StackPanel x:Name="TkList" Margin="0,0,8,0"/>
-        </ScrollViewer>
+        <ItemsControl x:Name="TkList" Margin="0,10,-8,0" Height="430" Focusable="False"
+                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel">
+          <ItemsControl.Template>
+            <ControlTemplate TargetType="ItemsControl">
+              <ScrollViewer x:Name="TkScroll" VerticalScrollBarVisibility="Auto" CanContentScroll="True" Focusable="False">
+                <ItemsPresenter Margin="0,0,8,0"/>
+              </ScrollViewer>
+            </ControlTemplate>
+          </ItemsControl.Template>
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+        </ItemsControl>
         <TextBlock x:Name="TkEmpty" Style="{StaticResource Hint}" Margin="2,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
         <TextBox x:Name="TkMsg" Style="{StaticResource Msg}" Margin="2,6,0,0" Visibility="Collapsed"/>
         <DockPanel Margin="-6,8,-6,0">
@@ -662,6 +672,12 @@ $script:update = $null      # newer release found by the background check
 $script:loading = $true     # controls are being filled: their change events are not user choices
 $script:tiles = @{}         # picker tile button -> map, thumbnail
 $script:prevProc = $null    # running 'fakedemo.ps1 previews'
+$script:reportEndpoint = Report-Endpoint
+$script:reportArchive = $null
+$script:reportUpload = $null
+if ($script:reportEndpoint) {
+  (El "BtnReport").ToolTip = "Сохранить архив на рабочем столе и предложить отправить сводку разработчику"
+}
 
 (El "Brand").Text = "F A K E D E M O    $Version"
 
@@ -775,7 +791,6 @@ function Show-Screen([string]$name) {
   (El "Title").Text = $Screens[$name][1]
   Animate-In (El $Screens[$name][0])
   if ($name -eq "picker") { Animate-In (Pick-List) 25 8 }
-  if ($name -eq "takes") { Animate-In (El "TkList") 25 8 }
   if ($name -eq "mods") { Animate-In (El "ModList") 25 8 }
   if ($name -eq "main") { Update-TakesCard }
   if ($name -eq "settings") { Update-KeysCard }
@@ -1081,8 +1096,8 @@ function Open-Takes {
   $script:loading = $true
   if (-not (El "TkStars").IsChecked) { (El "TkNew").IsChecked = $true }
   if (-not ((El "TkTop").IsChecked -or (El "TkNone").IsChecked -or (El "TkGone").IsChecked)) { (El "TkAll").IsChecked = $true }
-  $script:loading = $false
   (El "TkSearch").Text = ""
+  $script:loading = $false
   Fill-Takes
   Show-Screen "takes"
 }
@@ -1097,9 +1112,11 @@ function Fill-Takes {
   })
   $list = if ((El "TkStars").IsChecked) { $list | Sort-Object @{ e = { $_.Rec.Stars }; Descending = $true }, @{ e = { $_.When }; Descending = $true } }
           else { $list | Sort-Object When -Descending }
-  $panel = El "TkList"; $panel.Children.Clear()
-  foreach ($t in $list) { [void]$panel.Children.Add((New-TakeItem $t)) }
-  (El "TkScroll").ScrollToTop()
+  $panel = El "TkList"
+  $panel.ItemsSource = @($list)
+  [void]$panel.ApplyTemplate()
+  $scroll = $panel.Template.FindName("TkScroll", $panel)
+  if ($scroll) { $scroll.ScrollToTop() }
   $e = El "TkEmpty"
   $e.Text = if (-not $script:takes) { "Демок пока нет. В игре: H › Record demo, потом Stop demo или DEL — демка появится здесь." }
             elseif (-not $list) { "Ничего не найдено" } else { "" }
@@ -1208,6 +1225,17 @@ function New-TakeItem($t) {
   $card.Child = $dock
   $card
 }
+
+$takePresenter = [Windows.FrameworkElementFactory]::new([Windows.Controls.ContentControl])
+# The placeholder needs the height of a plain card before Loaded builds its contents.
+$takePresenter.SetValue([Windows.FrameworkElement]::MinHeightProperty, [double]104)
+$takePresenter.AddHandler([Windows.FrameworkElement]::LoadedEvent, [Windows.RoutedEventHandler]{
+  param($sender)
+  if ($null -eq $sender.Content -and $sender.DataContext) { $sender.Content = New-TakeItem $sender.DataContext }
+})
+$takeTemplate = [Windows.DataTemplate]::new()
+$takeTemplate.VisualTree = $takePresenter
+(El "TkList").ItemTemplate = $takeTemplate
 
 # the console port and password of the CS2 that runs now (from its command line), or $null
 function Game-Netcon {
@@ -1424,6 +1452,47 @@ function Show-Line([string]$m, [string]$color) {
 function Show-Error([string]$m) { Show-Line $m "#FF8170" }
 function Show-Info([string]$m) { Show-Line $m "#80FFFFFF" }
 
+function Complete-ReportArchive {
+  $job = $script:reportArchive
+  if (-not $job -or $job.State -in "NotStarted", "Running") { return }
+  $script:reportArchive = $null
+  try {
+    $zip = Receive-Job -Job $job -ErrorAction Stop
+    if ($job.State -ne "Completed" -or -not $zip) { throw "Сбор отчёта прерван" }
+  } catch {
+    Show-Error "Отчёт не собран: $($_.Exception.Message)"
+    (El "BtnReport").IsEnabled = $true
+    return
+  } finally { Remove-Job -Job $job }
+  try {
+    if ($script:reportEndpoint) {
+      $prompt = "Полный архив сохранён на рабочем столе.`n`nОтправить в папку разработчика на Google Диске версии программы и последние события лаунчера? Дампы, настройки и полные журналы останутся в локальном архиве."
+      if ([Windows.MessageBox]::Show($win, $prompt, "Отправить диагностику", "YesNo", "Question", "No") -eq "Yes") {
+        $script:reportUpload = Start-ReportUpload $script:reportEndpoint (New-ReportSummary $script:s)
+        Show-Info "Отправляю диагностику…"
+        return
+      }
+    }
+    Show-Info "Отчёт сохранён на рабочем столе."
+    Start-Process explorer.exe "/select,`"$zip`""
+  } catch { Show-Error "Архив сохранён на рабочем столе. $($_.Exception.Message)" }
+  finally { (El "BtnReport").IsEnabled = -not $script:reportUpload }
+}
+
+function Complete-ReportUpload {
+  $upload = $script:reportUpload
+  if (-not $upload -or -not $upload.Task.IsCompleted) { return }
+  try {
+    $id = Read-ReportReceipt $upload
+    Show-Info "Диагностика принята. Номер отчёта $id."
+  } catch {
+    Show-Error "Не удалось подтвердить отправку. Архив сохранён на рабочем столе."
+  } finally {
+    $script:reportUpload = $null
+    (El "BtnReport").IsEnabled = $true
+  }
+}
+
 # after an update: the new launcher, as the exe when there is one
 function Start-Launcher {
   $exe = Join-Path $here "FakeDemo.exe"
@@ -1569,17 +1638,26 @@ $win.Add_PreviewMouseDown({ param($sender, $e)
   $m = switch ("$($e.ChangedButton)") { "Middle" { "MOUSE3" } "XButton1" { "MOUSE4" } "XButton2" { "MOUSE5" } default { $null } }
   if ($m) { $e.Handled = $true; Set-Key $script:capture.Tag $m }
 })
-(El "TkSearch").Add_TextChanged({ Fill-Takes })
+(El "TkSearch").Add_TextChanged({ if (-not $script:loading) { Fill-Takes } })
 foreach ($n in "TkNew", "TkStars", "TkAll", "TkTop", "TkNone", "TkGone") {
-  (El $n).Add_Checked({ if (-not $script:loading) { Fill-Takes; Animate-In (El "TkList") 25 8 } })
+  (El $n).Add_Checked({ if (-not $script:loading) { Fill-Takes } })
 }
 (El "BtnPlay").Add_Click({ try { Start-Play } catch { Show-Error $_.Exception.Message } })
 (El "BtnOff").Add_Click({ try { Plugins-Off $script:s; Show-Info "Плагины сняты, CS2 чиста"; Refresh } catch { Show-Error $_.Exception.Message } })
 (El "BtnFolder").Add_Click({ New-Item -ItemType Directory -Force $Data | Out-Null; Start-Process explorer.exe $Data })
 (El "BtnUpdate").Add_Click({ try { Do-Update } catch { Show-Error $_.Exception.Message } })
 (El "BtnReport").Add_Click({
-  try { $zip = Make-Report $script:s; Show-Info "Отчёт: $zip — пришли этот файл"; Start-Process explorer.exe "/select,`"$zip`"" }
-  catch { Show-Error "Отчёт не собран: $($_.Exception.Message)" } })
+  if ($script:reportArchive -or $script:reportUpload) { return }
+  try {
+    $script:reportArchive = Start-Job -ScriptBlock {
+      param($entry, $settings)
+      . $entry
+      Make-Report $settings
+    } -ArgumentList (Join-Path $here "fakedemo.ps1"), $script:s
+    (El "BtnReport").IsEnabled = $false
+    Show-Info "Собираю отчёт…"
+  } catch { Show-Error "Отчёт не собран: $($_.Exception.Message)" }
+})
 (El "BtnBinds").Add_Click({
   try { Install-Cfg $script:s; Show-Screen "main"; Show-Info "Конфиги и fd_unfake.cfg обновлены из твоих биндов" } catch { Show-Error $_.Exception.Message } })
 (El "BtnShortcut").Add_Click({
@@ -1754,7 +1832,11 @@ $script:prevTimer.Add_Tick({
 
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(1000)
-$timer.Add_Tick({ try { Refresh } catch { Show-Error $_.Exception.Message } })
+$timer.Add_Tick({
+  try { Refresh } catch { Show-Error $_.Exception.Message }
+  Complete-ReportArchive
+  Complete-ReportUpload
+})
 $timer.Start()
 
 Load-Controls
@@ -1786,3 +1868,11 @@ if ($env:FAKEDEMO_SNAPSHOT) {
 
 [void]$win.ShowDialog()
 $timer.Stop()
+if ($script:reportArchive) {
+  Wait-Job -Job $script:reportArchive | Out-Null
+  Remove-Job -Job $script:reportArchive
+}
+if ($script:reportUpload) {
+  $script:reportUpload.Client.Dispose()
+  $script:reportUpload.Body.Dispose()
+}

@@ -93,12 +93,23 @@ public partial class FakeMimic
         }));
     }
 
+    void AssignDefaultBot(CCSPlayerController p, string name, string team)
+    {
+        var model = EditsOf(name).Model;
+        AssignWithModel(p, name, team, model != "" && FactionFits(FactionOf(model), team) ? model : "");
+    }
+
     void AssignWithModel(CCSPlayerController p, string name, string team, string model)
     {
-        SetModel(name, model);
-        // the bot joins half a second later: the list stays open and shows the bot when it is there
-        RecordingsMenu(p);
-        Assign(name, team, s => { Say(p, $"{s}, model: {ModelName(model)}"); Reshow(p, RecordingsTitle, RecordingsMenu); });
+        if (EditsOf(name).Model != model) SetModel(name, model);
+        RecordingMenu(p, name);
+        var screen = _menu;
+        Assign(name, team, s =>
+        {
+            Say(p, $"{s}, model: {ModelName(model)}");
+            if (ReferenceEquals(_menu, screen) && screen != null)
+                Reshow(p, screen.Title, pl => RecordingMenu(pl, name));
+        });
     }
 
     // portraits, four to a row (rows without a heading); a click picks

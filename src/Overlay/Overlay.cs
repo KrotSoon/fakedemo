@@ -36,6 +36,9 @@ class OverlayForm : Form
     readonly System.Windows.Forms.Timer _drag = new() { Interval = 8 };
     Point _dragFrom, _dragWin;
     bool _open;
+    bool _escapeDown;
+    Native.KeyboardHook? _keyboard;
+    IntPtr _keyboardHook;
 
     public OverlayForm()
     {
@@ -133,7 +136,37 @@ class OverlayForm : Form
         _nc.Line += l => BeginInvoke((Action)(() => FromGame(l)));
         _nc.Gone += () => BeginInvoke((Action)Close);
         _nc.Start("fm_overlay 1");
+        _keyboard = OnKeyboard;
+        _keyboardHook = Native.InstallKeyboardHook(_keyboard);
         _focus.Start();
+    }
+
+    // CS2 keeps the keyboard when the menu has no text field. Consume only Escape,
+    // while this menu is visible in CS2 or its own window, so the pause menu stays closed.
+    IntPtr OnKeyboard(int code, IntPtr message, IntPtr key)
+    {
+        if (code < 0 || Marshal.ReadInt32(key) != (int)Keys.Escape)
+            return Native.CallNextHookEx(IntPtr.Zero, code, message, key);
+
+        var down = message.ToInt32() is Native.WM_KEYDOWN or Native.WM_SYSKEYDOWN;
+        if (_escapeDown)
+        {
+            _escapeDown = down;
+            return new IntPtr(1);
+        }
+
+        if (down && _open && Visible)
+        {
+            var foreground = Native.GetForegroundWindow();
+            if (foreground == Handle || Native.IsGame(foreground))
+            {
+                _escapeDown = true;
+                BeginInvoke((Action)(() => _nc.Send("fm_back")));
+                return new IntPtr(1);
+            }
+        }
+
+        return Native.CallNextHookEx(IntPtr.Zero, code, message, key);
     }
 
     // ---- game -> page ----
@@ -148,8 +181,13 @@ class OverlayForm : Form
         var json = _json.ToString();
         _json.Clear();
         // a screen without a text field (Cancel, the next screen) or no menu: the keyboard goes back to the game
-        if (!json.Contains("\"ask\":\"") && Native.GetForegroundWindow() == Handle) Native.GiveBackKeyboard();
-        if (json.Contains("\"closed\":true")) { _open = false; Hide(); _glass.Hide(); CenterCursor(); return; }
+        if (!json.Contains("\"ask\":\"")) GiveBackKeyboard();
+        if (json.Contains("\"closed\":true"))
+        {
+            _open = false;
+            _web.CoreWebView2?.PostWebMessageAsJson(json);
+            Hide(); _glass.Hide(); CenterCursor(); return;
+        }
         var x = Int(json, "x"); var y = Int(json, "y");
         if (!_open)
         {
@@ -197,7 +235,7 @@ class OverlayForm : Form
             // the console line must stay one command with one quoted argument
             var text = new string(msg.Substring(5).Where(c => c != '"' && c != ';' && !char.IsControl(c)).ToArray()).Trim();
             _nc.Send($"fm_text \"{text}\"");
-            Native.GiveBackKeyboard();
+            GiveBackKeyboard();
         }
         else if (msg == "drag")
         {
@@ -211,9 +249,17 @@ class OverlayForm : Form
     // that, so the call runs attached to the game's input thread
     void TakeKeyboard()
     {
-        if (Native.GetForegroundWindow() == Handle) { _web.Focus(); return; }
+        var foreground = Native.GetForegroundWindow();
+        if (foreground == Handle) { _web.Focus(); return; }
+        if (!Native.IsGame(foreground)) return;
         Native.ForceForeground(Handle);
         _web.Focus();
+    }
+
+    void GiveBackKeyboard()
+    {
+        var foreground = Native.GetForegroundWindow();
+        if (foreground == Handle || foreground == _glass.Handle) Native.GiveBackKeyboard();
     }
 
     // the page only says the drag began: the window follows the real cursor until the button is up
@@ -236,6 +282,7 @@ class OverlayForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        if (_keyboardHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_keyboardHook);
         _nc.Stop();
         base.OnFormClosed(e);
     }
@@ -378,6 +425,17 @@ static class Native
 {
     public const int WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80, WS_EX_TOPMOST = 0x8;
     public const int WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3, SW_SHOWNOACTIVATE = 4;
+    public const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
+    const int WH_KEYBOARD_LL = 13;
+
+    public delegate IntPtr KeyboardHook(int code, IntPtr message, IntPtr key);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int type, KeyboardHook callback, IntPtr module, uint thread);
+    [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr key);
+
+    public static IntPtr InstallKeyboardHook(KeyboardHook callback) =>
+        SetWindowsHookEx(WH_KEYBOARD_LL, callback, GetModuleHandle(null), 0);
 
     [StructLayout(LayoutKind.Sequential)] struct AccentPolicy { public int State, Flags, Color, Anim; }
     [StructLayout(LayoutKind.Sequential)] struct CompositionData { public int Attribute; public IntPtr Data; public int Size; }
@@ -428,8 +486,15 @@ static class Native
     // after Enter / Esc in a text field the game gets the keyboard back
     public static void GiveBackKeyboard()
     {
-        if (_gameWindow != IntPtr.Zero) SetForegroundWindow(_gameWindow);
+        var game = _gameWindow;
         _gameWindow = IntPtr.Zero;
+        if (game == IntPtr.Zero || SetForegroundWindow(game)) return;
+
+        var thread = GetWindowThreadProcessId(game, out _);
+        var self = GetCurrentThreadId();
+        if (thread == 0 || !AttachThreadInput(self, thread, true)) return;
+        try { SetForegroundWindow(game); }
+        finally { AttachThreadInput(self, thread, false); }
     }
 
     public const int AccentTransparent = 2, AccentBlur = 3;

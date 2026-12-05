@@ -177,7 +177,7 @@ public class FakeWallhack : BasePlugin
                 new("Show on radar", pl => Set(pl, () => _radar = !_radar)) { Kind = ApiRowKind.Toggle, On = _radar, Nested = true },
                 new("On when recording", pl => Set(pl, () => _autoOn = !_autoOn)) { Kind = ApiRowKind.Toggle, On = _autoOn, Nested = true },
             });
-        _fm.ShowMenu(p, "Wallhack", rows, pl => _fm.OpenMainMenu(pl));
+        _fm.ShowMenu(p, "Wallhack", rows, pl => _fm.OpenModulesMenu(pl));
     }
 
     // the HUD localizes words that are game tokens ("Normal", "Style"), so other words are used
@@ -244,13 +244,15 @@ public class FakeWallhack : BasePlugin
             var recorded = _who == 3 ? Recorded() : new();
             foreach (var bot in FakeDemoPlayers.All().Where(p => p is { IsValid: true, IsBot: true, IsHLTV: false, PawnIsAlive: true }))
             {
+                // A replay start can reset both the pawn and its model. Build the outline after both settle.
+                if (_fm?.IsPreparingBotModel(bot.Slot) == true) continue;
                 if (bot.PlayerPawn.Value is not { IsValid: true } pawn || !Picked(bot, human, recorded)) continue;
                 if (AlphaAt(eye, pawn) == 0) continue;
                 var model = pawn.CBodyComponent?.SceneNode?.GetSkeletonInstance().ModelState.ModelName ?? "";
                 if (model.Length == 0) continue;
                 keep.Add(bot.Slot);
                 var color = _palette == EachBotPalette ? EachColor(bot) : TeamColor(bot.TeamNum);
-                if (_glows.TryGetValue(bot.Slot, out var g) && g.Pawn.IsValid && g.Pawn.Index == pawn.Index && g.Model == model
+                if (_glows.TryGetValue(bot.Slot, out var g) && g.Pawn.IsValid && g.Pawn.Handle == pawn.Handle && g.Model == model
                     && g.Color == color && g.Copy.IsValid && g.Relay.IsValid) continue;
                 Remove(bot.Slot);
                 var made = Make(pawn, model, color);
@@ -418,7 +420,7 @@ public class FakeWallhack : BasePlugin
         if (_geometry.TryGetValue(key, out var known)) return known;
         if (_geometry.Count > 64) _geometry.Clear();
         // every tick of the movement as it plays now (edits applied); the coarse Path if it is gone
-        var pts = _fm!.Route(_fm.Folder, r.Name)?.Frames.Select(f => f.Pos).ToList() ?? r.Path.ToList();
+        var pts = r.TickPositions ?? _fm!.Route(_fm.Folder, r.Name)?.Frames.Select(f => f.Pos).ToList() ?? r.Path;
         var keep = Thin(pts);
         var pieces = new List<(System.Numerics.Vector3, System.Numerics.Vector3, int, int)>();
         if (_style == 2)

@@ -1,0 +1,16 @@
+diff --git a/public/tier0/memoverride.cpp b/public/tier0/memoverride.cpp
+index f0dae19..7c12be4 100644
+--- a/public/tier0/memoverride.cpp
++++ b/public/tier0/memoverride.cpp
+@@ -192,7 +192,10 @@ ALLOC_CALL void * __cdecl _recalloc ( void * memblock, size_t count, size_t size
+ 	return RecallocUnattributed( memblock, size * count );
+ }
+ 
+-size_t _msize_base( void *pMem ) _CRT_NOEXCEPT
++size_t _msize_base( void *pMem )
++#ifdef _CRT_NOEXCEPT
++	_CRT_NOEXCEPT
++#endif
+ {
+ 	return g_pMemAlloc->GetSize(pMem);
+ }

@@ -220,14 +220,18 @@ public static class ApiColors
 
 /// A movement assigned to a bot. Path: where the bot will walk (edits applied), a point every few ticks.
 /// The same Path instance comes back until the assignment or its edits change.
-public record ApiReplay(string Name, int BotSlot, int Team, IReadOnlyList<System.Numerics.Vector3> Path);
+public record ApiReplay(string Name, int BotSlot, int Team, IReadOnlyList<System.Numerics.Vector3> Path)
+{
+    /// Positions in playback order, one per tick, with the assigned recording's edits applied.
+    public IReadOnlyList<System.Numerics.Vector3>? TickPositions { get; init; }
+}
 
 public interface IFakeMimicApi
 {
     const string Capability = "fakemimic:api";
 
     /// Bumped on every change of this contract; add-ons compare it with the one they were built with.
-    const int CurrentVersion = 8;
+    const int CurrentVersion = 10;
 
     /// CurrentVersion of the FakeMimic that is loaded.
     int Version { get; }
@@ -247,6 +251,9 @@ public interface IFakeMimicApi
     /// player a round start, and the game then drops beams and glow outlines on its side although they
     /// still exist on the server: add-ons that draw such things make them again here.
     event Action? MapCleared;
+
+    /// True between the start of a replay bot's respawn and application of its final model.
+    bool IsPreparingBotModel(int slot) => false;
 
     /// Adds an entry to FakeMimic's main menu (one per add-on; the menu holds 8 rows).
     void AddMainMenuItem(string text, Action<CCSPlayerController> pick);
@@ -279,6 +286,7 @@ public interface IFakeMimicApi
     void StopBots();
 
     void OpenMainMenu(CCSPlayerController player);
+    void OpenModulesMenu(CCSPlayerController player) => OpenMainMenu(player);
 
     /// Prints a [FM] line to the player's chat.
     void Say(CCSPlayerController player, string message);

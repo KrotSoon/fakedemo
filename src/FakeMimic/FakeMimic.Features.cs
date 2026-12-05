@@ -79,6 +79,11 @@ public partial class FakeMimic
 
     // ---------------- applying edits ----------------
 
+    static int SkippedTicks(int length, int offset) => (int)Math.Clamp(-(long)offset, 0, Math.Max(0, length - 1));
+
+    static int PreparedTickCount(Recording rec, RecordingEdits edits) =>
+        rec.Ticks.Length - SkippedTicks(rec.Ticks.Length, edits.OffsetTicks);
+
     // recording as the bot will play it: path transform and negative offset applied to a copy
     static Recording Prepare(Recording src, RecordingEdits e)
     {
@@ -111,7 +116,7 @@ public partial class FakeMimic
         var buys = src.Buys;
         if (e.OffsetTicks < 0)
         {
-            var skip = Math.Min(-e.OffsetTicks, Math.Max(0, ticks.Length - 1));
+            var skip = SkippedTicks(ticks.Length, e.OffsetTicks);
             buys = buys.Select(b => (Math.Max(0, b.Tick - skip), b.Item)).ToList();   // skipped ones at the start
             (ticks, subs, commands) = From(ticks, subs, commands, skip);
         }
@@ -647,7 +652,7 @@ public partial class FakeMimic
         if (entries.Count == 0)
             entries.Add(new("Put .cfg files into Documents\\FakeDemo\\configs", _ => { }) { Kind = ApiRowKind.Info });
         entries.Add(new("Your binds back (unfake)", pl => { Server.ExecuteCommand("exec fd_unfake"); Say(pl, "your binds back; fake keys: exec fd_user"); ConfigsMenu(pl, page); }));
-        ShowPaged(p, "Your configs", entries, page, ConfigsMenu, MainMenu);
+        ShowPaged(p, "Your configs", entries, page, ConfigsMenu, ModulesMenu);
     }
 
     // a hot reload: the cvars go back on, or the new instance found them off and nobody respawned

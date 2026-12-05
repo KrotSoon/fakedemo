@@ -193,7 +193,7 @@ public class FakeDirector : BasePlugin
         if (takes.Count == 0)
             items.Add(new("No demos here yet: Record demo on the main screen", _ => { }) { Kind = ApiRowKind.Info });
         if (pages > 1) items.Add(new($"More ({page + 1}/{pages})", pl => TakesMenu(pl, (page + 1) % pages)));
-        _fm.ShowMenu(p, "Demos", items, pl => _fm.OpenMainMenu(pl));
+        _fm.ShowMenu(p, "Demos", items, pl => _fm.OpenModulesMenu(pl));
     }
 
     void FoldersMenu(CCSPlayerController p, int page = 0)
@@ -341,7 +341,7 @@ public class FakeDirector : BasePlugin
             new("Rename", pl => _fm.Ask(pl, "new name of the demo", (pl2, text) =>
             {
                 _fm.Say(pl2, Rename(demo, text, out var now));
-                TakeMenu(pl2, now);
+                FilesMenu(pl2, now);
             })) { Value = "chat" },
             new("Delete this demo", pl => ConfirmDelete(pl, demo), Accent: true) { Divider = true },
         }, pl => TakeMenu(pl, demo));

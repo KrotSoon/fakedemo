@@ -53,6 +53,7 @@ public partial class FakeMimic
     {
         public int Version => IFakeMimicApi.CurrentVersion;
         public string Folder => plugin._category;
+        public bool IsPreparingBotModel(int slot) => plugin._botsPreparingModels.Contains(slot);
 
         public event Action<TakeInfo>? TakeStarted;
         public event Action<TakeInfo>? TakeStopped;
@@ -90,10 +91,20 @@ public partial class FakeMimic
         static List<MenuItem> Rows(IReadOnlyList<ApiMenuItem> items) => items.Take(8).Select(FromApi).ToList();
 
         // routes are computed once per assignment / edit (Reload and Assign put in new Edits objects)
-        readonly System.Runtime.CompilerServices.ConditionalWeakTable<RecordingEdits, IReadOnlyList<System.Numerics.Vector3>> _paths = new();
+        sealed record ReplayPaths(IReadOnlyList<System.Numerics.Vector3> Path, IReadOnlyList<System.Numerics.Vector3> TickPositions);
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<RecordingEdits, ReplayPaths> _paths = new();
 
         public IReadOnlyList<ApiReplay> Replays => plugin._replays.Where(r => r.Bot is { IsValid: true })
-            .Select(r => new ApiReplay(r.Name, r.Bot!.Slot, r.Rec.Team, _paths.GetValue(r.Edits, _ => Points(Prepare(r.Rec, r.Edits))))).ToList();
+            .Select(r =>
+            {
+                var paths = _paths.GetValue(r.Edits, edits =>
+                {
+                    var rec = Prepare(r.Rec, edits);
+                    var positions = Array.ConvertAll(rec.Ticks, t => new System.Numerics.Vector3(t.Pre.OriginX, t.Pre.OriginY, t.Pre.OriginZ));
+                    return new ReplayPaths(Points(rec), positions);
+                });
+                return new ApiReplay(r.Name, r.Bot!.Slot, r.Rec.Team, paths.Path) { TickPositions = paths.TickPositions };
+            }).ToList();
 
         public string PlaySetup(string folder, IReadOnlyList<TakeBot> bots, Action? started) => plugin.PlaySetup(folder, bots, started);
 
@@ -139,6 +150,7 @@ public partial class FakeMimic
         }
 
         public void OpenMainMenu(CCSPlayerController player) => plugin.MainMenu(player);
+        public void OpenModulesMenu(CCSPlayerController player) => plugin.ModulesMenu(player);
 
         public void Say(CCSPlayerController player, string message) => plugin.Say(player, message);
 

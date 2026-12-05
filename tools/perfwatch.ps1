@@ -103,7 +103,6 @@ function Watch-Perf($s) {
   New-Item -ItemType Directory -Force $PerfDir | Out-Null
   $sysCsv = Join-Path $PerfDir "system.csv"; $marks = Join-Path $PerfDir "marks.txt"
   [IO.File]::WriteAllText($sysCsv, "time,ram_free_mb,commit_pct,pages_sec,cpu_total,cs2_cpu,cs2_private_mb,cs2_gpu,overlay_cpu,top_cpu,top_mem`r`n")
-  [IO.File]::WriteAllText((Join-Path $PerfDir "spikes.csv"), "time,plugin,what,ms`r`n")
   $seen = @((Read-Shared $marks) -split "\r?\n" | Where-Object { $_ }).Count
   $free = Perf-Counter "Memory" "Available MBytes"; $commit = Perf-Counter "Memory" "% Committed Bytes In Use"
   $pages = Perf-Counter "Memory" "Pages/sec"; $cpu = Perf-Counter "Processor" "% Processor Time" "_Total"
@@ -154,6 +153,8 @@ function Watch-Perf($s) {
 if ($MyInvocation.InvocationName -ne '.') {
   $s = Load-Settings
   New-Item -ItemType Directory -Force $PerfDir | Out-Null
+  # Include work measured while the plugins load, before Watch-Perf starts sampling the system.
+  [IO.File]::WriteAllText((Join-Path $PerfDir "spikes.csv"), "time,plugin,what,ms`r`n")
   $on = Join-Path $PerfDir "on"
   Set-Content $on "tools\perfwatch.ps1" -Encoding ASCII
   try {
