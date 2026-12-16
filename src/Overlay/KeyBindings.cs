@@ -64,7 +64,8 @@ internal sealed class KeyBindings
     }
 
     // Both edits and launcher notifications run on the overlay UI thread.
-    public bool Sync(Action<string> send, string? edit = null)
+    public bool Sync(Action<string> send, string? edit = null,
+        Func<string[], Dictionary<string, string>>? readLive = null)
     {
         using var gate = new Mutex(false, @"Local\FakeDemo.KeyBinds");
         try { if (!gate.WaitOne(1500)) throw new IOException(); }
@@ -104,11 +105,18 @@ internal sealed class KeyBindings
             // Install new assignments before releasing the old menu key.
             var commands = changed.Where(a => next[a.Cmd] != "")
                 .OrderBy(a => a.Cmd == "fm_menu" ? 0 : 1).Select(Bind).ToList();
+            var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in changed.Where(a => next[a.Cmd] != "")) expected[next[a.Cmd]] = a.Cmd;
             foreach (var a in changed)
             {
                 var old = current[a.Cmd];
                 if (old == "" || active.Any(b => next[b.Cmd].Equals(old, StringComparison.OrdinalIgnoreCase))) continue;
-                commands.Add(Restore(old));
+                var restoreCommand = Restore(old);
+                commands.Add(restoreCommand);
+                var value = restoreCommand.StartsWith("bind ", StringComparison.OrdinalIgnoreCase)
+                    ? restoreCommand.Substring(("bind \"" + old + "\" ").Length).Trim()
+                    : "";
+                expected[old] = value.Length >= 2 && value[0] == '"' && value[value.Length - 1] == '"' ? value.Substring(1, value.Length - 2) : value;
             }
 
             var writes = new List<(string Path, string Content, byte[]? Original)>();
@@ -126,6 +134,26 @@ internal sealed class KeyBindings
             PrepareCfg("fd_user.cfg", "//FD_BINDS", active.Select(Bind));
             PrepareCfg("fd_help.cfg", "//FD_HELP", active.Select(a => $"echo \"  {next[a.Cmd].ToUpperInvariant(),-11} {a.Help}\""));
             if (edit != null) Prepare(File, json.Serialize(next));
+            var keys = expected.Keys.ToArray();
+            var probes = menu != null ? keys.Concat(new[] { menu }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : keys;
+            var live = readLive?.Invoke(probes);
+            var originalLive = live == null ? null : keys.Where(live.ContainsKey)
+                .ToDictionary(k => k, k => live[k], StringComparer.OrdinalIgnoreCase);
+            if (live != null && menu != null && expected.Any(pair =>
+                originalLive!.TryGetValue(pair.Key, out string? value) && value == "fm_menu" && pair.Value != "fm_menu")
+                && !expected.Values.Contains("fm_menu")
+                && (!live.TryGetValue(menu, out string? untouched) || untouched != "fm_menu" || expected.ContainsKey(menu)))
+                throw new InvalidOperationException("Сначала назначьте другую клавишу для меню FakeDemo.");
+            if (originalLive != null && keys.Any(k => !originalLive.TryGetValue(k, out string? v)
+                || v.IndexOfAny(new[] { '"', '\\', '\r', '\n' }) >= 0))
+                throw new IOException("Cannot safely restore the current game binding.");
+            void Verify(Dictionary<string, string> desired)
+            {
+                if (readLive == null) return;
+                var actual = readLive(keys);
+                if (desired.Any(e => !actual.TryGetValue(e.Key, out string? value) || value != e.Value))
+                    throw new IOException("CS2 did not confirm the requested bindings.");
+            }
             int written = 0;
             bool attemptedLive = false;
             try
@@ -133,6 +161,15 @@ internal sealed class KeyBindings
                 foreach (var w in writes) { Write(w.Path, Encoding.UTF8.GetBytes(w.Content)); written++; }
                 attemptedLive = true;
                 foreach (var command in commands) send(command);
+                Verify(expected);
+                if (originalLive != null)
+                {
+                    var updates = expected.Where(p => (p.Value == "fm_menu") != (originalLive[p.Key] == "fm_menu"))
+                        .Select(p => BitConverter.ToString(Encoding.UTF8.GetBytes(p.Key)).Replace("-", "") +
+                            ":" + (p.Value == "fm_menu" ? "1" : "0"));
+                    var delta = string.Join(",", updates);
+                    if (delta.Length != 0) send("fm_cfg_menu_changed " + delta);
+                }
             }
             catch (Exception original)
             {
@@ -152,11 +189,20 @@ internal sealed class KeyBindings
                     var oldActive = Actions.Where(a => current[a.Cmd] != "").ToArray();
                     try
                     {
-                        foreach (var a in changed.OrderBy(a => a.Cmd == "fm_menu" ? 0 : 1))
-                            if (current[a.Cmd] != "") send($"bind \"{current[a.Cmd]}\" \"{a.Cmd}\"");
-                        foreach (var a in changed)
-                            if (next[a.Cmd] != "" && !oldActive.Any(b => current[b.Cmd].Equals(next[a.Cmd], StringComparison.OrdinalIgnoreCase)))
-                                send(Restore(next[a.Cmd]));
+                        if (originalLive != null)
+                        {
+                            foreach (var pair in originalLive.OrderBy(e => e.Value == "fm_menu" ? 0 : 1))
+                                send(pair.Value.Length == 0 ? $"unbind \"{pair.Key}\"" : $"bind \"{pair.Key}\" \"{pair.Value}\"");
+                            Verify(originalLive);
+                        }
+                        else
+                        {
+                            foreach (var a in changed.OrderBy(a => a.Cmd == "fm_menu" ? 0 : 1))
+                                if (current[a.Cmd] != "") send($"bind \"{current[a.Cmd]}\" \"{a.Cmd}\"");
+                            foreach (var a in changed)
+                                if (next[a.Cmd] != "" && !oldActive.Any(b => current[b.Cmd].Equals(next[a.Cmd], StringComparison.OrdinalIgnoreCase)))
+                                    send(Restore(next[a.Cmd]));
+                        }
                     }
                     catch (Exception ex) { errors.Add(ex); }
                 }

@@ -516,7 +516,7 @@ class OverlayForm : Form
         if (_keys == null) return;
         try
         {
-            if (_keys.Sync(_nc.SendChecked, edit) || initial || edit != null)
+            if (_keys.Sync(_nc.SendChecked, edit, _nc.ReadBindings) || initial || edit != null)
             {
                 var page = _keys.Page();
                 void Publish(OverlayForm p)
@@ -876,6 +876,37 @@ class Netcon
     {
         var b = Encoding.UTF8.GetBytes(cmd + "\n");
         lock (this) (_st ?? throw new IOException()).Write(b, 0, b.Length);
+    }
+
+    static readonly Regex BindingLine = new(@"\Abind \[player 0\]: ""([^""]+)"" = ""(.*)""\z", RegexOptions.CultureInvariant);
+    public Dictionary<string, string> ReadBindings(string[] keys)
+    {
+        if (keys.Length == 0) return new(StringComparer.OrdinalIgnoreCase);
+        var allowed = new HashSet<string>(keys, StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var nonce = "FD_BINDS_" + Guid.NewGuid().ToString("N");
+        var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        bool started = false;
+        void Observe(string line)
+        {
+            if (line == nonce + "_BEGIN") { started = true; return; }
+            if (!started) return;
+            if (line == nonce + "_END") { started = false; done.TrySetResult(true); return; }
+            var m = BindingLine.Match(line);
+            if (m.Success && allowed.Contains(m.Groups[1].Value))
+                result[m.Groups[1].Value] = m.Groups[2].Value;
+        }
+        Line += Observe;
+        try
+        {
+            // The console processes a single ordered batch; the reply proves real client binds, not just a socket write.
+            SendChecked("echo " + nonce + "_BEGIN\n" + string.Join("\n", keys.Select(k => $"bind \"{k}\"")) +
+                "\necho " + nonce + "_END");
+            if (!done.Task.Wait(850) || result.Count != allowed.Count)
+                throw new IOException("CS2 did not return all bindings.");
+            return result;
+        }
+        finally { Line -= Observe; }
     }
 
     // The hello goes every few seconds for as long as this runs: the console answers long before a map is

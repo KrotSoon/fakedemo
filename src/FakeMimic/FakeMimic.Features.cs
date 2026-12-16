@@ -734,6 +734,28 @@ public partial class FakeMimic
         return _cfgMenuKeys;
     }
 
+    [ConsoleCommand("fm_cfg_menu_changed", "Synchronize verified overlay menu assignments")]
+    public void CmdCfgMenuChanged(CCSPlayerController? caller, CommandInfo cmd)
+    {
+        if (caller != null && caller != LocalHuman()) return;
+        var list = cmd.ArgByIndex(1);
+        if (string.IsNullOrEmpty(list) || list.Length > 256) return;
+        var updates = new List<(string Key, bool On)>();
+        foreach (var item in list.Split(','))
+        {
+            var a = item.Split(':');
+            if (a.Length != 2 || a[0].Length is < 2 or > 32 || a[1] is not ("1" or "0")) return;
+            string key;
+            try { key = System.Text.Encoding.UTF8.GetString(Convert.FromHexString(a[0])); }
+            catch (FormatException) { return; }
+            if (!System.Text.RegularExpressions.Regex.IsMatch(key, CfgKey, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
+            updates.Add((key, a[1] == "1"));
+        }
+        var current = OwnCfgMenuKeys();
+        foreach (var (key, on) in updates)
+            if (on) current.Add(key); else current.Remove(key);
+    }
+
     static string CfgStatus(CfgBindingCheck? check, HashSet<string> current)
     {
         if (check == null || check.status == "unknown") return "unknown";
