@@ -1,7 +1,7 @@
 ﻿# Builds the plugins and puts them into plugins\ next to fakedemo.ps1 (what 'on' installs).
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-dotnet build (Join-Path $root "src\FakeDemo.sln") -c Release --nologo -v q
+dotnet build (Join-Path $root "src\FakeDemo.sln") -c Release --nologo -v q -p:ContinuousIntegrationBuild=true -p:Deterministic=true "-p:PathMap=$root=/_/FakeDemo"
 if ($LASTEXITCODE) { throw "build failed" }
 foreach ($p in "FakeMimic", "FakeMimicApi", "FakeDirector", "FakeWallhack") {
   $dst = Join-Path $root "plugins\$p"
@@ -11,7 +11,7 @@ foreach ($p in "FakeMimic", "FakeMimicApi", "FakeDirector", "FakeWallhack") {
 Write-Host "plugins built: $root\plugins"
 
 # the menu window over the game (src\Overlay): into overlay\, which the launcher starts with the game
-dotnet build (Join-Path $root "src\Overlay\FakeDemoOverlay.csproj") -c Release --nologo -v q
+dotnet build (Join-Path $root "src\Overlay\FakeDemoOverlay.csproj") -c Release --nologo -v q -p:ContinuousIntegrationBuild=true -p:Deterministic=true "-p:PathMap=$root=/_/FakeDemo"
 if ($LASTEXITCODE) { throw "overlay build failed" }
 $out = Join-Path $root "src\Overlay\bin\Release\net48"
 $dst = Join-Path $root "overlay"

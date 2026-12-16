@@ -1590,10 +1590,14 @@ function Start-Play {
 }
 
 function Do-Update {
-  if (Playing) { Show-Error "Сначала закрой CS2"; return }
+  if ($script:updProc -or ($script:checkProc -and -not $script:checkProc.HasExited)) { return }
+  if (Playing -or (Cs2-Running)) { Show-Error "Сначала закрой CS2"; return }
   if (-not $script:update) { $script:checkAsked = $true; Start-Check -Force; Show-Info "Проверяю…"; return }
-  $script:updProc = Run-Hidden "update"
-  (El "BtnUpdate").Content = "Скачиваю $($script:update.Version)…"
+  $button = El "BtnUpdate"
+  $button.IsEnabled = $false
+  (El "BtnPlay").IsEnabled = $false
+  try { $script:updProc = Run-Hidden "update"; $button.Content = "Обновляю до $($script:update.Version)…" }
+  catch { $button.IsEnabled = $true; Refresh; Show-Error $_.Exception.Message }
 }
 
 # the GitHub check runs as its own process so the window opens at once
@@ -1646,7 +1650,7 @@ function Refresh {
       $win.WindowState = "Minimized"
     }
   }
-  $play.IsEnabled = -not $playing -and -not $st.Cs2Running -and -not $st.CleanupWarning
+  $play.IsEnabled = -not $script:updProc -and -not $playing -and -not $st.Cs2Running -and -not $st.CleanupWarning
   (El "PlayText").Text = if ($playing) { "Идёт сессия" } elseif ($st.Cs2Running) { "CS2 уже запущена" } else { "Играть" }
   $off.Visibility = $(if ($st.CleanupAvailable -and -not $playing -and -not $st.Cs2Running) { "Visible" } else { "Collapsed" })
   $card = El "StatusCard"
@@ -1680,7 +1684,13 @@ function Refresh {
     if ($script:updProc.ExitCode -eq 0) {
       Start-Launcher
       $win.Close()
-    } else { $log = Log-Lines; Show-Error $(if ($log.Count) { $log[-1] } else { "Обновление не удалось" }); $script:updProc = $null }
+    } else {
+      $log = Log-Lines
+      Show-Error $(if ($log.Count) { $log[-1] } else { "Обновление не удалось" })
+      $script:updProc = $null
+      (El "BtnUpdate").IsEnabled = $true
+      (El "BtnUpdate").Content = "Повторить обновление"
+    }
   }
   Read-Check
 }

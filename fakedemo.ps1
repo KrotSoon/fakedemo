@@ -1815,24 +1815,32 @@ function Status($s) {
 }
 
 function Latest-Release {
-  $repo = (Get-Content (Join-Path $Here "deps.json") -Raw | ConvertFrom-Json).repo
+  $repo = (Get-Content (Join-Path $Here 'deps.json') -Raw | ConvertFrom-Json).repo
+  if ($repo -notmatch '\A[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+\z') { throw 'invalid release repository' }
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   try {
-    $r = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ "User-Agent" = "FakeDemo" }
+    $r = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'FakeDemo' }
   } catch {
-    # API limit (403 behind a shared IP): the release page redirects to the tag, the zip name follows from it
     $code = try { [int]$_.Exception.Response.StatusCode } catch { 0 }
-    if ($code -ne 403 -and $code -ne 429) { throw }
+    if ($code -notin 403,429) { throw }
     $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
-    $req.Method = "HEAD"; $req.AllowAutoRedirect = $false; $req.UserAgent = "FakeDemo"
+    $req.Method = 'HEAD'; $req.AllowAutoRedirect = $false; $req.UserAgent = 'FakeDemo'
     $resp = $req.GetResponse()
-    try { $loc = $resp.Headers["Location"] } finally { $resp.Close() }
-    if ($loc -notmatch '/releases/tag/v([\d.]+)$') { throw }
+    try { $loc = $resp.Headers['Location'] } finally { $resp.Close() }
+    if ($loc -notmatch (('\Ahttps://github\.com/' + [regex]::Escape($repo) + '/releases/tag/v(\d+\.\d+\.\d+)\z'))) { throw 'unexpected GitHub release redirect' }
     $v = $Matches[1]
-    return [pscustomobject]@{ Version = $v; Url = "https://github.com/$repo/releases/download/v$v/FakeDemo-$v.zip"; Notes = "" }
+    return [pscustomobject]@{Version=$v; Url="https://github.com/$repo/releases/download/v$v/FakeDemo-$v.zip"; SumsUrl="https://github.com/$repo/releases/download/v$v/SHA256SUMS.txt"; Notes=''}
   }
-  $asset = $r.assets | Where-Object { $_.name -like "FakeDemo-*.zip" -and $_.name -notlike "*-full.zip" } | Select-Object -First 1
-  [pscustomobject]@{ Version = $r.tag_name.TrimStart("v"); Url = $asset.browser_download_url; Notes = $r.body }
+  if ($r.tag_name -notmatch '\Av(\d+\.\d+\.\d+)\z') { throw 'unexpected release tag' }
+  $v = $Matches[1]
+  $filename = "FakeDemo-$v.zip"
+  $matches = @($r.assets | Where-Object { $_.name -ceq $filename })
+  $base = "https://github.com/$repo/releases/download/v$v"
+  if ($matches.Count -ne 1 -or $matches[0].browser_download_url -cne "$base/$filename") {
+    throw "release v$v has no unambiguous exact Light ZIP"
+  }
+  $digest = if ($matches[0].digest -match '\Asha256:([a-fA-F0-9]{64})\z') { $Matches[1] }
+  [pscustomobject]@{ Version=$v; Url="$base/$filename"; Sha256=$digest; SumsUrl="$base/SHA256SUMS.txt"; Notes=$r.body }
 }
 
 # Everything needed to understand a failure on someone else's PC, as one zip on the desktop: the launcher's and
@@ -1979,32 +1987,182 @@ function Check-Error($e) {
   $e.Message
 }
 
+function Update-Lock {
+  $h = Text-Digest ([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Here).TrimEnd('\','/').ToUpperInvariant()))
+  New-Object Threading.Mutex($false, "Local\FakeDemo.Update.$h")
+}
+
+function Release-Checksum($release) {
+  if ($release.Sha256 -match '\A[A-Fa-f0-9]{64}\z') { return [string]$release.Sha256 }
+  if (-not $release.SumsUrl) { throw 'no published SHA-256 for the update' }
+  $client = [Net.WebClient]::new()
+  try { $lines = $client.DownloadString($release.SumsUrl) -split '\r?\n' } finally { $client.Dispose() }
+  $name = [regex]::Escape("FakeDemo-$($release.Version).zip")
+  $rows = @($lines | Where-Object { $_ -match "\A[A-Fa-f0-9]{64}[ \t]+(?:\*)?$name\z" })
+  if ($rows.Count -ne 1) { throw 'no unambiguous Light ZIP SHA-256' }
+  $rows[0].Substring(0,64)
+}
+
+function Update-Path([string]$root,[string]$rel) {
+  if ($rel -notmatch '\A(?:FakeDemo\.exe|FakeDemo\.cmd|Start-HLAE\.cmd|Снять плагины\.cmd|fakedemo\.ps1|launcher\.ps1|VERSION|deps\.json|README\.md|CHANGELOG\.md|LICENSE-THIRD-PARTY\.md|package-manifest\.json|(?:game|plugins|overlay|third-party)(?:/[^\\/:*?"<>|\x00]+)+)\z') {
+    throw "unexpected package path: $rel"
+  }
+  $at = [IO.Path]::GetFullPath($root)
+  foreach ($n in $rel.Split('/')) {
+    if ($n -in '.', '..' -or $n.TrimEnd(' ','.') -cne $n -or $n -match '\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\z)') { throw 'invalid package component' }
+    $at = Join-Path $at $n
+    $info = Get-Item -LiteralPath $at -Force -ErrorAction SilentlyContinue
+    if ($info -and ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "update destination is redirected: $at" }
+  }
+  $at
+}
+function Expand-VerifiedUpdate([string]$zip,[string]$target,[string]$version) {
+  Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
+  $seen = @{}
+  $reader = [IO.Compression.ZipFile]::OpenRead($zip)
+  try {
+    foreach ($entry in $reader.Entries) {
+      if (-not $entry.Name) { continue } # do not extract ZIP directory entries
+      if (-not $entry.FullName.StartsWith('FakeDemo/', [StringComparison]::Ordinal)) { throw 'unexpected update ZIP layout' }
+      $rel = $entry.FullName.Substring(9)
+      $p = Update-Path $target $rel
+      if ($seen.ContainsKey($rel)) { throw "duplicate update file: $rel" }
+      $seen[$rel] = $rel
+      $null = New-Item -ItemType Directory -Force (Split-Path -Parent $p)
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$p,$false)
+    }
+  } finally { $reader.Dispose() }
+  foreach ($name in @('FakeDemo.exe','FakeDemo.cmd','Start-HLAE.cmd','Снять плагины.cmd','fakedemo.ps1','launcher.ps1','VERSION','deps.json','README.md','CHANGELOG.md','LICENSE-THIRD-PARTY.md',
+      'plugins/FakeMimic/FakeMimic.dll','plugins/FakeMimicApi/FakeMimicApi.dll','plugins/FakeDirector/FakeDirector.dll','plugins/FakeWallhack/FakeWallhack.dll',
+      'overlay/FakeDemoOverlay.exe','overlay/FakeDemoOverlay.exe.config','overlay/WebView2Loader.dll','overlay/Microsoft.Web.WebView2.Core.dll','overlay/Microsoft.Web.WebView2.WinForms.dll','overlay/WebView2-LICENSE.txt','overlay/menu.html',
+      'game/models.txt','game/cfg/fd.cfg','game/cfg/fd_actions.cfg','game/cfg/fd_fake.cfg','game/cfg/fd_blank.cfg','game/cfg/fd_help.cfg','game/cfg/fd_user.cfg','game/cfg/gamemode_custom_server.cfg',
+      'game/panorama/layout/custom_game/fm_menu.vxml_c','game/panorama/styles/custom_game/fm_menu.vcss_c','game/v3/v3.cfg','game/v3/fd_v3.js','game/v3/v3_attach.js')) {
+    if (-not $seen.ContainsKey($name)) { throw "incomplete update ZIP: missing $name" }
+  }
+  if ((Get-Content -LiteralPath (Join-Path $target 'VERSION') -Raw).Trim() -cne $version) { throw 'ZIP VERSION does not match the release' }
+  if (-not $seen.ContainsKey('package-manifest.json')) { throw 'update has no package manifest' }
+  $m = Get-Content -LiteralPath (Join-Path $target 'package-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($m.schema -ne 1 -or $m.version -cne $version -or $m.files -isnot [array] -or $m.files.Count -ne $seen.Count - 1) {
+    throw 'invalid package manifest'
+  }
+  $verified = @{}
+  foreach ($f in $m.files) {
+    $p = Update-Path $target $f.path
+    if ($f.path -eq 'package-manifest.json' -or -not $seen.ContainsKey($f.path) -or $verified.ContainsKey($f.path) -or
+        $f.sha256 -notmatch '\A[A-Fa-f0-9]{64}\z' -or (Get-FileHash -LiteralPath $p).Hash -ne $f.sha256) {
+      throw 'package checksum or inventory mismatch'
+    }
+    $verified[$f.path] = $true
+  }
+  $seen.Values
+}
+
+function Install-UpdateFile([string]$source,[string]$destination,[string]$backup) {
+  # File.Replace keeps the normal EXE path available. Windows may refuse to
+  # replace the running image; callers roll back and can update via CLI.
+  $null = New-Item -ItemType Directory -Force (Split-Path -Parent $destination)
+  if (Test-Path -LiteralPath $destination -PathType Leaf) { [IO.File]::Replace($source,$destination,$backup) }
+  else { [IO.File]::Move($source,$destination) }
+}
+function Read-UpdateJournal([string]$work) {
+  $file = Join-Path $work 'journal.json'
+  if (-not (Test-Path -LiteralPath $file)) { return }
+  $j = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($j.Schema -ne 1 -or $j.Files -isnot [array] -or $j.Committed -isnot [bool]) { throw 'update journal unreadable; keep the recovery folder' }
+  $j
+}
+function Repair-Update([string]$work) {
+  $j = Read-UpdateJournal $work
+  if (-not $j -or $j.Committed) { return }
+  $files = @($j.Files)
+  [array]::Reverse($files)
+  foreach ($f in $files) {
+    $dst = Update-Path $Here $f.Path
+    $backup = Update-Path (Join-Path $work 'backup') $f.Path
+    $stage = Update-Path (Join-Path $work 'stage') $f.Path
+    if ($f.Existed -isnot [bool]) { throw 'ambiguous update journal entry' }
+    if ($f.Existed -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
+      if (Test-Path -LiteralPath $dst -PathType Leaf) { [IO.File]::Replace($backup,$dst,[NullString]::Value) }
+      else { [IO.File]::Move($backup,$dst) }
+    }
+    if (-not $f.Existed -and -not (Test-Path -LiteralPath $stage) -and (Test-Path -LiteralPath $dst -PathType Leaf)) {
+      Remove-Item -LiteralPath $dst -Force
+    }
+  }
+}
+function Clear-UpdateWork([string]$work) {
+  if (-not (Test-Path -LiteralPath $work)) { return }
+  $expected = Join-Path ([IO.Path]::GetFullPath($Here)) '.fakedemo-update'
+  $base = Get-Item -LiteralPath $work -Force
+  if ($base.FullName -ne $expected -or ($base.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'unexpected update workspace' }
+  if (Get-ChildItem -LiteralPath $work -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } | Select-Object -First 1) {
+    throw 'redirected entry in update workspace; left untouched'
+  }
+  Remove-Item -LiteralPath $work -Recurse -Force
+}
 function Update {
-  $r = Latest-Release
-  if ([version]$r.Version -le [version]$Version) { Log "FakeDemo $Version is the newest"; return }
-  if (-not $r.Url) { throw "release $($r.Version) has no FakeDemo zip" }
-  $tmp = Join-Path $Data "update"
-  if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-  New-Item -ItemType Directory -Force $tmp | Out-Null
-  $zip = Join-Path $tmp "fd.zip"
-  Log "downloading FakeDemo $($r.Version)..."
-  (New-Object Net.WebClient).DownloadFile($r.Url, $zip)
-  Expand-Archive $zip (Join-Path $tmp "x")
-  # the zip holds one FakeDemo\ folder (older packs: the files directly)
-  $root = Join-Path $tmp "x"
-  $top = @(Get-ChildItem $root)
-  if ($top.Count -eq 1 -and $top[0].PSIsContainer) { $root = $top[0].FullName }
-  Get-ChildItem $root -Recurse -File | Unblock-File
-  # the running FakeDemo.exe cannot be overwritten but can be renamed; the old copy goes on the next update
-  $exe = Join-Path $Here "FakeDemo.exe"
-  $old = Join-Path $Here "FakeDemo.old.exe"
-  if (Test-Path $old) { Remove-Item $old -Force -ErrorAction SilentlyContinue }
-  if ((Test-Path $exe) -and (Test-Path (Join-Path $root "FakeDemo.exe"))) { Move-Item $exe $old -Force }
-  # an antivirus may still be scanning a file just written: copying again is safe
-  Retry-Io { Copy-Item (Join-Path $root "*") $Here -Recurse -Force } 10
-  # leftovers of the download do not matter: the next update clears the folder first
-  try { Remove-Item $tmp -Recurse -Force } catch { Log "WARNING download folder not removed: $($_.Exception.Message)" }
-  Log "updated $Version -> $($r.Version). Restart the launcher"
+  $mutex = Update-Lock
+  $held = $false
+  $work = Join-Path $Here '.fakedemo-update'
+  try {
+    try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+    if (-not $held) { throw 'an update is already running for this installation' }
+    Need-Closed
+    if (Test-Path -LiteralPath $work) {
+      $marker = Join-Path $work 'owner'
+      if (((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+          -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+          (Get-Content -LiteralPath $marker -Raw) -cne 'FakeDemo-owned update workspace v1') {
+        throw 'unrecognized update workspace; it was kept untouched'
+      }
+      Repair-Update $work
+      Clear-UpdateWork $work
+    }
+    $r = Latest-Release
+    $installed = (Get-Content -LiteralPath (Join-Path $Here 'VERSION') -Raw).Trim()
+    if ([version]$r.Version -le [version]$installed) { Log "FakeDemo $installed is the newest"; return }
+    $checksum = Release-Checksum $r
+    $null = New-Item -ItemType Directory $work
+    [IO.File]::WriteAllText((Join-Path $work 'owner'),'FakeDemo-owned update workspace v1')
+    $zip = Join-Path $work 'payload.zip'
+    try {
+      $client = [Net.WebClient]::new()
+      try { $client.DownloadFile($r.Url,$zip) } finally { $client.Dispose() }
+      if ((Get-FileHash -LiteralPath $zip).Hash -ne $checksum) { throw 'update ZIP SHA-256 mismatch' }
+      $stage = Join-Path $work 'stage'
+      $backupRoot = Join-Path $work 'backup'
+      $paths = @(Expand-VerifiedUpdate $zip $stage $r.Version)
+      $order = @($paths | Where-Object { $_ -notin 'VERSION','FakeDemo.exe' } | Sort-Object) + @('FakeDemo.exe','VERSION')
+      $files = @(foreach ($path in $order) {
+        $dst = Update-Path $Here $path
+        if (Test-Path -LiteralPath $dst -PathType Container) { throw "update would replace a directory: $path" }
+        @{ Path=$path; Existed=[bool](Test-Path -LiteralPath $dst -PathType Leaf) }
+      })
+      Need-Closed
+      $journal = Join-Path $work 'journal.json'
+      $j = @{Schema=1; Committed=$false; Files=$files}
+      Write-Whole $journal (ConvertTo-Json -Depth 4 $j)
+      foreach ($f in $files) {
+        $dst = Update-Path $Here $f.Path
+        $source = Update-Path $stage $f.Path
+        $backup = Update-Path $backupRoot $f.Path
+        $null = New-Item -ItemType Directory -Force (Split-Path -Parent $backup)
+        Install-UpdateFile $source $dst $backup
+      }
+      $j.Committed = $true
+      Write-Whole $journal (ConvertTo-Json -Depth 4 $j)
+    } catch {
+      $failure = $_
+      try { Repair-Update $work; Clear-UpdateWork $work }
+      catch { throw "update failed and rollback could not finish: $($failure.Exception.Message); $($_.Exception.Message); turn off the launcher and keep .fakedemo-update" }
+      throw $failure
+    }
+    try { Clear-UpdateWork $work } catch { Log "WARNING completed update; backup cleanup pending: $($_.Exception.Message)" }
+    Log "updated $installed -> $($r.Version). Restart the launcher"
+  } finally {
+    if ($held) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+  }
 }
 
 # ---------------- main ----------------
