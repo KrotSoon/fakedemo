@@ -21,13 +21,15 @@ if (-not $OutputDir) { $OutputDir = Join-Path (Join-Path $root 'dist') ('build-'
 if (Test-Path -LiteralPath $OutputDir) { throw 'release output directory must be new; no old artifacts were removed' }
 $list = @([IO.File]::ReadAllLines((Join-Path $PSScriptRoot 'package-files.txt'),[Text.Encoding]::UTF8) | Where-Object { $_ -and -not $_.StartsWith('#') })
 $set = @{}
-$tracked = @(git -C $root -c core.quotepath=false ls-files)
-if ($LASTEXITCODE -ne 0) { throw 'cannot read tracked entries' }
 $generated = @('FakeDemo.exe','overlay/FakeDemoOverlay.exe','overlay/FakeDemoOverlay.exe.config','overlay/menu.html','overlay/WebView2Loader.dll','overlay/Microsoft.Web.WebView2.Core.dll','overlay/Microsoft.Web.WebView2.WinForms.dll','overlay/WebView2-LICENSE.txt',
   'plugins/FakeMimic/FakeMimic.dll','plugins/FakeMimicApi/FakeMimicApi.dll','plugins/FakeDirector/FakeDirector.dll','plugins/FakeWallhack/FakeWallhack.dll')
 foreach ($rel in $list) {
   if ($rel -notmatch '\A[^\\:*?"<>|\x00]+\z' -or $rel.StartsWith('/') -or ($rel.Split('/') | Where-Object { $_ -in '', '.', '..' }) -or
-      $set.ContainsKey($rel) -or ($rel -notin $tracked -and $rel -notin $generated)) { throw "invalid or untracked release entry: $rel" }
+      $set.ContainsKey($rel)) { throw "invalid or untracked release entry: $rel" }
+  if ($rel -notin $generated) {
+    & git -C $root ls-files --error-unmatch -- $rel 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "untracked release input: $rel" }
+  }
   $set[$rel]=$true
 }
 if ($list.Count -lt 64 -or (@($generated | Where-Object { -not $set.ContainsKey($_) })).Count) { throw 'incomplete package whitelist' }
