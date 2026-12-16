@@ -92,6 +92,10 @@ function Key-Binds {
   foreach ($a in $KeyActions) {
     $b = $a.Clone()
     if ($chosen.ContainsKey($a.Cmd)) { $b.Key = $chosen[$a.Cmd] }
+    elseif ($a.Cmd -ne 'fm_menu' -and $b.Key -and $chosen['fm_menu'] -eq $b.Key) {
+      # Older sparse profiles did not write the displaced default alongside their explicit menu shortcut.
+      $b.Key = ""
+    }
     [pscustomobject]$b
   }
 }

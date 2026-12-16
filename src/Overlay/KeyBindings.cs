@@ -39,9 +39,13 @@ internal sealed class KeyBindings
             ? json.Deserialize<Dictionary<string, string>>(System.IO.File.ReadAllText(File))
             : new Dictionary<string, string>();
         if (values == null) throw new InvalidDataException();
+        values.TryGetValue("fm_menu", out string? explicitMenu);
         foreach (var a in Actions)
         {
-            if (!values.ContainsKey(a.Cmd)) values[a.Cmd] = a.Key;
+            if (!values.ContainsKey(a.Cmd))
+                values[a.Cmd] = a.Cmd != "fm_menu" && !string.IsNullOrEmpty(explicitMenu)
+                    && a.Key.Equals(explicitMenu, StringComparison.OrdinalIgnoreCase) ? "" : a.Key;
+            values[a.Cmd] ??= "";
             if (!Allowed.IsMatch(values[a.Cmd])) throw new InvalidDataException();
         }
         return values;
