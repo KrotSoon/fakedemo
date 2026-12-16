@@ -119,8 +119,17 @@ public partial class FakeMimic
             case "duplicate":
                 var copy = NextName();
                 if (File.Exists(EditsPathOf(copy))) { Say(p, "settings already exist for " + copy); return; }
-                File.Copy(PathOf(name), PathOf(copy));
-                if (File.Exists(EditsPathOf(name))) File.Copy(EditsPathOf(name), EditsPathOf(copy));
+                try
+                {
+                    using var tx = new StorageFiles();
+                    void StageCopy(string source, string destination) => tx.StageWrite(destination, target =>
+                    { using var input = File.OpenRead(source); input.CopyTo(target); }, replace: false);
+                    StageCopy(PathOf(name), PathOf(copy));
+                    if (File.Exists(EditsPathOf(name))) StageCopy(EditsPathOf(name), EditsPathOf(copy));
+                    tx.Commit();
+                }
+                catch (Exception ex) when (StorageFiles.IsFailure(ex))
+                { Say(p, "Could not duplicate movement: " + ex.Message); return; }
                 break;
             case "groupdelete":
                 foreach (var n in names)
@@ -162,30 +171,50 @@ public partial class FakeMimic
             case "die":
             case "here":
             case "reset":
-                var before = names.ToDictionary(n => n, EditsOf);
                 var team = value / 6 % 4;
                 var death = value / 2 % 3;
-                if (op == "group" && value % 2 == 1 && _appearance == null)
-                { Say(p, "Copy appearance first"); return; }
+                var skins = op == "paste" || (op == "group" && value % 2 == 1);
+                if (skins && _appearance == null) { Say(p, "Copy appearance first"); return; }
+                var before = new Dictionary<string, byte[]?>();
+                try
+                {
+                    using var tx = new StorageFiles();
+                    foreach (var n in names)
+                    {
+                        var path = EditsPathOf(n);
+                        before[n] = File.Exists(path) ? File.ReadAllBytes(path) : null;
+                        var e = EditsOf(n);
+                        if (op == "here")
+                        {
+                            var pawn = LocalHuman()?.PlayerPawn.Value;
+                            if (pawn?.AbsOrigin == null) { Say(p, "You must be alive"); return; }
+                            var rec = Recording.Load(PathOf(n));
+                            if (rec.Ticks.Length == 0) { Say(p, $"'{n}' is empty; none of the paths were changed"); return; }
+                            var start = rec.Ticks[0].Pre;
+                            (e.Dx, e.Dy, e.Dz, e.Yaw) = (pawn.AbsOrigin.X - start.OriginX, pawn.AbsOrigin.Y - start.OriginY,
+                                pawn.AbsOrigin.Z - start.OriginZ, pawn.EyeAngles.Y - start.Yaw);
+                        }
+                        else if (op == "reset") (e.Dx, e.Dy, e.Dz, e.Yaw) = (0, 0, 0, 0);
+                        else if (op == "group")
+                        {
+                            e.OffsetTicks = Math.Clamp(e.OffsetTicks + value / 24 - 38400, -38400, 38400);
+                            if (death != 0) e.DieAtEnd = death == 2;
+                        }
+                        else if (op == "die") e.DieAtEnd = value != 0;
+                        else if (op != "paste") e.OffsetTicks = Math.Clamp((op == "shift" ? e.OffsetTicks : 0) + value, -38400, 38400);
+                        if (skins) e.Skins = _appearance!.Empty ? "" : _appearance.ToString();
+                        tx.StageText(path, e.Serialize());
+                    }
+                    tx.Commit();
+                }
+                catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is FormatException)
+                { Say(p, "Group edit not saved: " + ex.Message); return; }
+                _undo = (MapDir, before, names.ToDictionary(n => n, n => File.GetLastWriteTimeUtc(EditsPathOf(n))));
                 foreach (var n in names)
                 {
-                    if (op == "here") { Say(p, PutPathHere(n)); continue; }
-                    if (op == "reset") { Say(p, ResetPath(n)); continue; }
-                    if (op == "paste") { Save(n, _appearance!); Refresh(n, _ => true, gloves: true); continue; }
-                    var e = EditsOf(n);
-                    if (op == "group")
-                    {
-                        e.OffsetTicks = Math.Clamp(e.OffsetTicks + value / 24 - 38400, -38400, 38400);
-                        if (death != 0) e.DieAtEnd = death == 2;
-                        if (value % 2 == 1) e.Skins = _appearance!.Empty ? "" : _appearance.ToString();
-                    }
-                    else if (op == "die") e.DieAtEnd = value != 0;
-                    else e.OffsetTicks = Math.Clamp((op == "shift" ? e.OffsetTicks : 0) + value, -38400, 38400);
-                    e.Save(EditsPathOf(n));
                     Reload(n);
-                    if (op == "group" && value % 2 == 1) Refresh(n, _ => true, gloves: true);
+                    if (skins) Refresh(n, _ => true, gloves: true);
                 }
-                _undo = (MapDir, before, names.ToDictionary(n => n, n => File.GetLastWriteTimeUtc(EditsPathOf(n))));
                 if (op == "group" && team is 1 or 2)
                     foreach (var n in names) AssignDefaultBot(p, n, team == 1 ? "t" : "ct", fromList: true);
                 if (op == "group" && team == 3) goto case "remove";
@@ -196,19 +225,30 @@ public partial class FakeMimic
     }
 
     SkinSet? _appearance;
-    (string Folder, Dictionary<string, RecordingEdits> Before, Dictionary<string, DateTime> Stamp)? _undo;
+    (string Folder, Dictionary<string, byte[]?> Before, Dictionary<string, DateTime> Stamp)? _undo;
     void UndoScene(CCSPlayerController p)
     {
         if (_undo is not { } u || u.Folder != MapDir || u.Stamp.Any(pair =>
             !File.Exists(PathOf(pair.Key)) || File.GetLastWriteTimeUtc(EditsPathOf(pair.Key)) != pair.Value))
         { Say(p, "No unchanged edit to undo"); return; }
-        _undo = null;
-        foreach (var (name, e) in u.Before)
+        try
         {
-            var skinsChanged = EditsOf(name).Skins != e.Skins;
-            e.Save(EditsPathOf(name));
+            using var tx = new StorageFiles();
+            foreach (var (name, bytes) in u.Before)
+            {
+                var path = EditsPathOf(name);
+                if (bytes != null) tx.StageWrite(path, stream => stream.Write(bytes));
+                else if (File.Exists(path)) tx.StageRemove(path);
+            }
+            tx.Commit();
+        }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        { Say(p, "Undo could not be saved: " + ex.Message); return; }
+        _undo = null;
+        foreach (var name in u.Before.Keys)
+        {
             Reload(name);
-            if (skinsChanged) Refresh(name, _ => true, gloves: true);
+            Refresh(name, _ => true, gloves: true);
         }
         RefreshScene(p);
     }

@@ -1051,22 +1051,42 @@ function Filter-Mods {
 
 Add-Type -AssemblyName Microsoft.VisualBasic   # deleting to the Recycle Bin
 
-function Load-Takes {
-  $root = Join-Path $Data "takes"
-  if (-not (Test-Path $root)) { return @() }
-  $csgo = try { Csgo $script:s } catch { $null }
-  foreach ($j in Get-ChildItem $root -Recurse -Filter takes.json) {
-    # PowerShell 5.1 hands a JSON array over as one object: ForEach-Object unrolls it
-    $recs = @(try { Get-Content $j.FullName -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ } } catch { })
+function Find-TakeFile([string]$name) {
+  if ($name -notmatch '^[\p{L}\p{Nd}_-]{1,120}$' -or $name -match '^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$') { return "" }
+  $csgo = try { Csgo $script:s } catch { return "" }
+  foreach ($dir in $csgo, (Split-Path -Parent $csgo)) {
+    $file = Join-Path $dir "$name.dem"
+    if ([IO.File]::Exists($file)) { return $file }
+  }
+  Join-Path $csgo "$name.dem"
+}
+
+function Read-TakeLog([string]$json) {
+  if (-not [IO.File]::Exists($json)) { throw "Demo journal no longer exists: $json" }
+  try {
+    $text = [IO.File]::ReadAllText($json)
+    if (-not $text.TrimStart().StartsWith("[")) { throw "Expected an array" }
+    $recs = @($text | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ })
     foreach ($r in $recs) {
-      if ($null -eq $r -or -not $r.Demo) { continue }
+      if ($null -eq $r -or $r.Demo -isnot [string] -or $r.Demo -notmatch '^[\p{L}\p{Nd}_-]{1,120}$' -or -not $r.Started) { throw "Invalid take entry" }
       foreach ($p in @{ Stars = 0; Note = "" }.GetEnumerator()) {
         if ($r.PSObject.Properties.Name -notcontains $p.Key) { $r | Add-Member $p.Key $p.Value }
       }
-      # the first logs had a verdict instead of stars (FakeDirector turns them the same way)
       if (-not $r.Stars) { $r.Stars = if ($r.Best) { 5 } else { switch ($r.Verdict) { "good" { 4 } "ok" { 3 } "bad" { 1 } default { 0 } } } }
-      $file = if ($csgo) { Join-Path $csgo "$($r.Demo).dem" } else { "" }
-      # FileInfo caches the stat used by Exists; avoid two PowerShell provider calls per take.
+    }
+    $recs
+  } catch { throw "Invalid demo journal: $json ($($_.Exception.Message))" }
+}
+
+function Load-Takes {
+  $script:takeIssues = @()
+  $root = Join-Path $Data "takes"
+  if (-not (Test-Path $root)) { return @() }
+  foreach ($j in Get-ChildItem $root -Recurse -Filter takes.json) {
+    try { $recs = @(Read-TakeLog $j.FullName) }
+    catch { $script:takeIssues += $_.Exception.Message; continue }
+    foreach ($r in $recs) {
+      $file = Find-TakeFile $r.Demo
       $info = if ($file) { [IO.FileInfo]::new($file) } else { $null }
       $exists = ($null -ne $info -and $info.Exists)
       [pscustomobject]@{
@@ -1078,11 +1098,73 @@ function Load-Takes {
   }
 }
 
-function Save-TakeLog([string]$json) {
-  $recs = @($script:takes | Where-Object Json -eq $json | ForEach-Object Rec)
-  foreach ($r in $recs) { foreach ($old in "Best", "Verdict") { $r.PSObject.Properties.Remove($old) } }
-  $text = if ($recs.Count) { ConvertTo-Json -InputObject $recs -Depth 6 } else { "[]" }
-  Write-Whole $json $text
+# The game uses the same mutex. Never serialize the visible WPF snapshot back to disk.
+function Edit-TakeLog($t, [string]$action, $value) {
+  $gate = [Threading.Mutex]::new($false, 'Local\FakeDemo.TakeStorage.v1')
+  $held = $false
+  $tmp = "$($t.Json).$([Guid]::NewGuid().ToString('N')).fdtmp"
+  $backup = "$tmp.bak"
+  $keepBackup = $false
+  $moved = $false
+  try {
+    try { $held = $gate.WaitOne(2000) } catch [Threading.AbandonedMutexException] { $held = $true }
+    if (-not $held) { throw "Demo journal is busy; try again." }
+    $recs = @(Read-TakeLog $t.Json)
+    $found = @($recs | Where-Object { $_.Demo -ieq $t.Rec.Demo -and [string]$_.Started -ceq [string]$t.Rec.Started })
+    if ($found.Count -ne 1) { throw "Demo changed or is ambiguous; refresh the list." }
+    $fresh = $found[0]
+    $from = Find-TakeFile $fresh.Demo
+    $hasFile = $from -and [IO.File]::Exists($from)
+    $to = $null
+    switch ($action) {
+      Stars { $fresh.Stars = if ($fresh.Stars -eq $value) { 0 } else { $value } }
+      Note { $fresh.Note = [string]$value }
+      Rename {
+        if (@($recs | Where-Object { $_.Demo -ieq $value }).Count -or [IO.File]::Exists((Find-TakeFile $value))) { throw "Demo '$value' already exists." }
+        if ($hasFile) { $to = [IO.Path]::Combine([IO.Path]::GetDirectoryName($from), "$value.dem") }
+        $fresh.Demo = $value
+      }
+      Delete { $recs = @($recs | Where-Object { -not [object]::ReferenceEquals($_, $fresh) }) }
+      default { throw "Unknown demo journal action" }
+    }
+    foreach ($r in $recs) { foreach ($old in "Best", "Verdict") { $r.PSObject.Properties.Remove($old) } }
+    $json = if ($recs.Count) { ConvertTo-Json -InputObject $recs -Depth 30 } else { "[]" }
+    $stream = [IO.File]::Open($tmp, "CreateNew", "Write", "None")
+    try {
+      $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+      $stream.Write($bytes, 0, $bytes.Length)
+      $stream.Flush($true)
+    } finally { $stream.Dispose() }
+    if ($to) { [IO.File]::Move($from, $to); $moved = $true }
+    try {
+      [IO.File]::Replace($tmp, $t.Json, $backup)
+      if ($action -eq "Delete" -and $hasFile) { Move-TakeToRecycle $from }
+    } catch {
+      $failure = $_
+      $errors = @()
+      if ([IO.File]::Exists($backup)) {
+        $keepBackup = $true
+        try { [IO.File]::Replace($backup, $t.Json, [NullString]::Value); $keepBackup = $false }
+        catch { $errors += "Journal backup: $backup ($($_.Exception.Message))" }
+      }
+      if ($moved) { try { [IO.File]::Move($to, $from) } catch { $errors += "Demo remains at $to ($($_.Exception.Message))" } }
+      if ($errors.Count) { throw "Demo operation failed: $($failure.Exception.Message); $($errors -join '; ')" }
+      throw $failure
+    }
+    $t.Rec = $fresh
+    $t.File = if ($to) { $to } else { $from }
+    $t.Exists = $action -ne "Delete" -and $hasFile
+  } finally {
+    try { [IO.File]::Delete($tmp) } catch { }
+    if (-not $keepBackup) { try { [IO.File]::Delete($backup) } catch { } }
+    if ($held) { $gate.ReleaseMutex() }
+    $gate.Dispose()
+  }
+}
+
+function Move-TakeToRecycle([string]$file) {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($file, "OnlyErrorDialogs", "SendToRecycleBin")
+  if ([IO.File]::Exists($file)) { throw "Demo was not moved to the Recycle Bin: $file" }
 }
 
 function Size-Text([long]$b) { if ($b -lt 1MB) { "{0:0} КБ" -f ($b / 1KB) } elseif ($b -lt 1GB) { "{0:0.#} МБ" -f ($b / 1MB) } else { "{0:0.##} ГБ" -f ($b / 1GB) } }
@@ -1095,7 +1177,7 @@ function Takes-Word([int]$n) {
 function Update-TakesCard {
   $t = @(try { Load-Takes } catch { })
   $best = $t | Sort-Object { $_.Rec.Stars }, When -Descending | Select-Object -First 1
-  (El "TakesHint").Text = if (-not $t) { "пока нет: H › Record demo в игре" }
+  (El "TakesHint").Text = if ($script:takeIssues.Count) { $script:takeIssues[0] } elseif (-not $t) { "пока нет: H › Record demo в игре" }
     else { "$($t.Count) $(Takes-Word $t.Count) · $(Size-Text (($t | Measure-Object Size -Sum).Sum))$(if ($best.Rec.Stars) { " · лучший $('★' * $best.Rec.Stars) $($best.Rec.Demo)" })" }
 }
 
@@ -1108,6 +1190,7 @@ function Open-Takes {
   $script:loading = $false
   Fill-Takes
   Show-Screen "takes"
+  if ($script:takeIssues.Count) { Show-Error ($script:takeIssues -join "; ") }
 }
 
 function Fill-Takes {
@@ -1177,8 +1260,7 @@ function New-TakeItem($t) {
     $st.Add_MouseLeftButtonDown({ param($sender, $e)
       $e.Handled = $true
       $tk = $sender.Tag.Take; $n = $sender.Tag.N
-      $tk.Rec.Stars = if ($tk.Rec.Stars -eq $n) { 0 } else { $n }
-      Save-TakeLog $tk.Json
+      try { Edit-TakeLog $tk Stars $n } catch { Show-Error $_.Exception.Message; return }
       foreach ($s2 in $sender.Parent.Children) { if ($s2.Tag -is [hashtable]) { $s2.Foreground = $(if ($s2.Tag.N -le $tk.Rec.Stars) { "#E4AE39" } else { "#30FFFFFF" }) } }
     })
     [void]$head.Children.Add($st)
@@ -1222,7 +1304,7 @@ function New-TakeItem($t) {
   })
   $edit.Add_LostFocus({ param($sender)
     $tk = $sender.Tag.Take; $nt = $sender.Tag.Note
-    $tk.Rec.Note = $sender.Text.Trim(); Save-TakeLog $tk.Json
+    try { Edit-TakeLog $tk Note $sender.Text.Trim() } catch { Show-Error $_.Exception.Message }
     $nt.Text = if ($tk.Rec.Note) { "«$($tk.Rec.Note)»" } else { "+ заметка" }
     $nt.Foreground = $(if ($tk.Rec.Note) { "#C8E8E8EC" } else { "#50FFFFFF" }); $nt.FontStyle = $(if ($tk.Rec.Note) { "Italic" } else { "Normal" })
     $sender.Visibility = "Collapsed"; $nt.Visibility = "Visible"
@@ -1257,7 +1339,8 @@ function Game-Netcon {
 # CS2 running: the demo is typed into its console. Not running: Steam starts it with the demo, which is a
 # normal start, so only with no plugins left in the game
 function Watch-Take($t) {
-  if (-not (Test-Path $t.File)) { Show-Error "Демки $($t.Rec.Demo).dem уже нет в папке игры"; return }
+  $t.File = Find-TakeFile $t.Rec.Demo
+  if (-not $t.File -or -not [IO.File]::Exists($t.File)) { Show-Error "Демки $($t.Rec.Demo).dem уже нет в папке игры"; return }
   $demo = $t.Rec.Demo
   if (Cs2-Running) {
     $nc = Game-Netcon
@@ -1289,27 +1372,19 @@ function Watch-Take($t) {
 function Rename-Take($t, [string]$name) {
   $old = $t.Rec.Demo
   if (-not $name -or $name -eq $old) { return }
-  if ($name -notmatch '^[A-Za-z0-9_-]+$') { throw "Имя демки — только латиница, цифры, _ и -" }
-  if (@($script:takes | Where-Object { $_.Rec.Demo -eq $name }).Count) { throw "Демка $name уже есть" }
-  if ($t.Exists) {
-    $to = [IO.Path]::Combine([IO.Path]::GetDirectoryName($t.File), "$name.dem")
-    if (Test-Path $to) { throw "Файл $name.dem уже есть в папке игры" }
-    Move-Item -LiteralPath $t.File -Destination $to -ErrorAction Stop
-    $t.File = $to
-  }
-  $t.Rec.Demo = $name
-  Save-TakeLog $t.Json
+  if ($name -notmatch '^[A-Za-z0-9_-]{1,120}$' -or $name -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { throw "Имя демки — только латиница, цифры, _ и -" }
+  Edit-TakeLog $t Rename $name
   Show-Info "$old → $name"
 }
 
 function Delete-Take($t) {
   $what = if ($t.Exists) { "Удалить $($t.Rec.Demo).dem ($(Size-Text $t.Size)) в корзину и убрать из списка?" } else { "Убрать $($t.Rec.Demo) из списка? Файла уже нет." }
   if ([Windows.MessageBox]::Show($win, $what, "Удалить демку", "YesNo", "Question") -ne "Yes") { return }
-  if ($t.Exists) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($t.File, "OnlyErrorDialogs", "SendToRecycleBin") }
-  $script:takes = @($script:takes | Where-Object { $_ -ne $t })
-  Save-TakeLog $t.Json
+  $hadFile = $t.Exists
+  try { Edit-TakeLog $t Delete $null } catch { Show-Error $_.Exception.Message; return }
+  $script:takes = @(Load-Takes)
   Fill-Takes
-  Show-Info "$($t.Rec.Demo) удалена$(if ($t.Exists) { ' в корзину' })"
+  Show-Info "$($t.Rec.Demo) удалён$(if ($hadFile) { ' в корзину' })"
 }
 
 # ---------------- keys ----------------

@@ -61,9 +61,10 @@ public class Recording
 
     static int[] StructSizes() => [Unsafe.SizeOf<ReplayTick>(), Unsafe.SizeOf<SubtickMove>(), Unsafe.SizeOf<ReplayCommandFrame>()];
 
-    public void Save(string path)
+    public void Save(string path) => StorageFiles.Write(path, WriteTo);
+    internal void WriteTo(Stream stream)
     {
-        using var w = new BinaryWriter(File.Create(path));
+        using var w = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
         w.Write(Magic);
         foreach (var size in StructSizes()) w.Write(size);
         w.Write(Team);
@@ -124,7 +125,13 @@ public class Recording
             var mark = r.ReadString();
             if (mark == BuysMark)
                 for (int i = r.ReadInt32(); i > 0; i--) rec.Buys.Add((r.ReadInt32(), r.ReadString()));
-            else if (mark == HistoryMark) rec.History = r.ReadBytes(r.ReadInt32());
+            else if (mark == HistoryMark)
+            {
+                int count = r.ReadInt32();
+                if (count < 0 || count > r.BaseStream.Length - r.BaseStream.Position)
+                    throw new InvalidDataException($"{Path.GetFileName(path)}: incomplete input history");
+                rec.History = r.ReadBytes(count);
+            }
             else if (mark == HealthMark) (rec.Health, rec.Armor) = (r.ReadInt32(), r.ReadInt32());
             else if (mark == AmmoMark)
                 for (int i = r.ReadInt32(); i > 0; i--)
@@ -136,7 +143,7 @@ public class Recording
 
     static SubtickMove[] ReadLegacySubticks(BinaryReader r)
     {
-        var moves = new SubtickMove[r.ReadInt32()];
+        var moves = new SubtickMove[ReadCount(r, LegacySubtickSize)];
         for (int i = 0; i < moves.Length; i++)
         {
             moves[i] = new SubtickMove
@@ -162,9 +169,17 @@ public class Recording
 
     static T[] Read<T>(BinaryReader r) where T : struct
     {
-        var items = new T[r.ReadInt32()];
+        var items = new T[ReadCount(r, Unsafe.SizeOf<T>())];
         r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(items.AsSpan()));
         return items;
+    }
+
+    static int ReadCount(BinaryReader r, int width)
+    {
+        int count = r.ReadInt32();
+        if (count < 0 || count > (r.BaseStream.Length - r.BaseStream.Position) / width)
+            throw new InvalidDataException("Incomplete recording block");
+        return count;
     }
 
     public float Seconds => Ticks.Length / 64f;
@@ -245,7 +260,9 @@ public partial class FakeMimic : BasePlugin
         {
             _loopGen++;
             _looping = _starting = false;
-            _recName = null; _replays.Clear(); _botsPreparingModels.Clear(); _menu = null; _hud = null;
+            _recName = null; _recPlayer = null; _recBuys = null; (_overwrite, _parked) = (null, null);
+            ++_takeGeneration; _take = null; _takeInfo = null; _takeCommandIssued = false;
+            _replays.Clear(); _botsPreparingModels.Clear(); _menu = null; _hud = null;
             _companion = null;
             _mainHidden = false;
             // create the (hidden) HUD while the map loads: the first creation loads the panorama
@@ -615,7 +632,8 @@ public partial class FakeMimic : BasePlugin
 
     string NextName()
     {
-        var names = Names().ToHashSet();
+        var names = Names().Concat(Directory.EnumerateFiles(MapDir, "*.fme").Select(Path.GetFileNameWithoutExtension))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var i = 1;
         while (names.Contains($"m{i}")) i++;
         return $"m{i}";
@@ -625,6 +643,8 @@ public partial class FakeMimic : BasePlugin
     {
         if (_bc == null) return "CS2-Bot-Controller is not installed";
         if (_recName != null) return $"already recording '{_recName}'";
+        if (!StorageFiles.SafeName(name)) return "invalid movement name";
+        if (_overwrite != name && (File.Exists(PathOf(name)) || File.Exists(EditsPathOf(name)))) return $"'{name}' already exists";
         var p = LocalHuman();
         var pawn = p?.PlayerPawn.Value;
         if (p == null || pawn == null || !p.PawnIsAlive) return "you must be alive";
@@ -649,37 +669,103 @@ public partial class FakeMimic : BasePlugin
         return $"recording '{name}'...";
     }
 
+    sealed record UnwrittenMovement(string Name, string? RecoveryFile, Recording? InMemory);
+    readonly Stack<UnwrittenMovement> _unwrittenMovements = new();
+
+    string KeepUnwrittenMovement(string name, Recording rec)
+    {
+        try
+        {
+            var dir = Path.Combine(FakeDemoPaths.Recordings, "_pending");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, $"{name}-{Guid.NewGuid():N}.fmr");
+            StorageFiles.Write(file, rec.WriteTo, replace: false);
+            _unwrittenMovements.Push(new(name, file, null));
+            return $" Recovery: recordings/_pending/{Path.GetFileName(file)}. Use fm_savepending.";
+        }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        {
+            _unwrittenMovements.Push(new(name, null, rec));
+            return $" Kept in memory until the game closes; use fm_savepending. Recovery file failed: {ex.Message}";
+        }
+    }
+
+    string SavePendingMovement(string? requested)
+    {
+        if (!_unwrittenMovements.TryPeek(out var queued)) return "no pending movement from this session";
+        if (_recName != null || _take != null) return "stop the active recording first";
+        var name = string.IsNullOrWhiteSpace(requested) ? NextName() : requested;
+        if (!StorageFiles.SafeName(name)) return "invalid movement name";
+        if (File.Exists(PathOf(name)) || File.Exists(EditsPathOf(name))) return $"'{name}' already exists";
+        try
+        {
+            var rec = queued.InMemory ?? Recording.Load(queued.RecoveryFile!);
+            StorageFiles.Write(PathOf(name), rec.WriteTo, replace: false);
+            _unwrittenMovements.Pop();
+            if (queued.RecoveryFile != null)
+                try { File.Delete(queued.RecoveryFile); }
+                catch (Exception ex) when (StorageFiles.IsFailure(ex)) { return $"saved pending '{queued.Name}' as '{name}'; recovery copy kept: {ex.Message}"; }
+            return $"saved pending '{queued.Name}' as '{name}'";
+        }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        { return $"pending movement still not saved: {ex.Message}"; }
+    }
+
+    [ConsoleCommand("fm_savepending", "fm_savepending [name] - save the last failed movement as a new recording")]
+    public void CmdSavePending(CCSPlayerController? caller, CommandInfo cmd) =>
+        cmd.ReplyToCommand("[FM] " + SavePendingMovement(cmd.ArgCount > 1 ? cmd.ArgByIndex(1) : null));
+
     string StopRec()
     {
         if (_recName == null || _bc == null) return "not recording";
-        var slot = _recPlayer!.Slot;
-        _bc.StopRecord(slot);
-        var (ticks, subs, commands) = _bc.GetRecordedMotionExtended(slot);
-        var rec = new Recording
-        {
-            Team = _recPlayer.TeamNum, Weapons = _recWeapons ?? new(), Ticks = ticks, Subs = subs, Commands = commands,
-            StartingAmmo = _recStartingAmmo ?? new(),
-            Buys = _recBuys ?? new(), History = _bc.GetRecordedInputHistory(slot), Health = _recHealth, Armor = _recArmor,
-        };
-        rec.Save(PathOf(_recName));
-        // re-recorded: the movement keeps its settings and skins; the old path's move / turn no longer fits it
-        var again = _overwrite == _recName;
-        if (again)
-        {
-            var e = EditsOf(_recName);
-            (e.Dx, e.Dy, e.Dz, e.Yaw) = (0, 0, 0, 0);
-            e.Save(EditsPathOf(_recName));
-        }
-        var skins = again ? "" : RememberSkins(_recName);
-        var msg = $"saved '{_recName}': {rec.Seconds:0.0} s" + (rec.Buys.Count > 0 ? $", {rec.Buys.Count} purchase(s)" : "") + skins;
-        _recBuys = null;
-        _api?.RaiseRecording(_recName, false);
         var name = _recName;
-        _recName = null;
-        EndOverwrite();
-        if (again) Reload(name);
-        else AutoBot(name, rec.Team);
-        return msg;
+        var player = _recPlayer!;
+        var again = _overwrite == name;
+        string message;
+        Recording? captured = null, saved = null;
+        try
+        {
+            _bc.StopRecord(player.Slot);
+            var (ticks, subs, commands) = _bc.GetRecordedMotionExtended(player.Slot);
+            var rec = captured = new Recording
+            {
+                Team = player.TeamNum, Weapons = _recWeapons ?? new(), Ticks = ticks, Subs = subs, Commands = commands,
+                StartingAmmo = _recStartingAmmo ?? new(),
+                Buys = _recBuys ?? new(), History = _bc.GetRecordedInputHistory(player.Slot), Health = _recHealth, Armor = _recArmor,
+            };
+            using var tx = new StorageFiles();
+            tx.StageWrite(PathOf(name), rec.WriteTo, replace: again);
+            if (again)
+            {
+                var e = EditsOf(name);
+                (e.Dx, e.Dy, e.Dz, e.Yaw) = (0, 0, 0, 0);
+                tx.StageText(EditsPathOf(name), e.Serialize());
+            }
+            tx.Commit();
+            saved = rec;
+            message = $"saved '{name}': {rec.Seconds:0.0} s" + (rec.Buys.Count > 0 ? $", {rec.Buys.Count} purchase(s)" : "");
+            if (!again) message += RememberSkins(name);
+        }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is FormatException)
+        {
+            message = saved == null ? $"stopped; could not save '{name}': {ex.Message}"
+                : $"saved '{name}'; could not save appearance: {ex.Message}";
+            if (saved == null && captured != null) message += KeepUnwrittenMovement(name, captured);
+        }
+        finally
+        {
+            _recName = null;
+            _recPlayer = null;
+            _recBuys = null;
+            EndOverwrite();
+            _api?.RaiseRecording(name, false);
+        }
+        if (saved != null)
+        {
+            if (again) Reload(name);
+            else AutoBot(name, saved.Team);
+        }
+        return message;
     }
 
     // the health and armor the recording started with (an older recording: 100, none)
@@ -696,12 +782,16 @@ public partial class FakeMimic : BasePlugin
     string CancelRec(string why)
     {
         if (_recName == null || _bc == null) return "not recording";
-        _bc.StopRecord(_recPlayer!.Slot);
-        _recBuys = null;
-        _api?.RaiseRecording(_recName, false);
         var name = _recName;
-        _recName = null;
-        EndOverwrite();
+        try { _bc.StopRecord(_recPlayer!.Slot); }
+        finally
+        {
+            _recName = null;
+            _recPlayer = null;
+            _recBuys = null;
+            EndOverwrite();
+            _api?.RaiseRecording(name, false);
+        }
         return $"'{name}' {why}: not saved";
     }
 
@@ -1070,8 +1160,12 @@ public partial class FakeMimic : BasePlugin
     string Delete(string name)
     {
         if (!File.Exists(PathOf(name))) return $"no recording '{name}'";
-        File.Delete(PathOf(name));
-        File.Delete(EditsPathOf(name));
+        using (var tx = new StorageFiles())
+        {
+            tx.StageRemove(PathOf(name));
+            if (File.Exists(EditsPathOf(name))) tx.StageRemove(EditsPathOf(name));
+            tx.Commit();
+        }
         // the bot that played it goes too
         var bots = _replays.Where(r => r.Name == name && r.Bot is { IsValid: true }).Select(r => r.Bot!).ToList();
         _replays.RemoveAll(r => r.Name == name);
@@ -1099,9 +1193,14 @@ public partial class FakeMimic : BasePlugin
     bool Rename(string from, string to, out string message)
     {
         if (!File.Exists(PathOf(from))) { message = $"no recording '{from}'"; return false; }
-        if (File.Exists(PathOf(to))) { message = $"'{to}' already exists"; return false; }
-        File.Move(PathOf(from), PathOf(to));
-        if (File.Exists(EditsPathOf(from))) File.Move(EditsPathOf(from), EditsPathOf(to));
+        if (!StorageFiles.SafeName(to)) { message = "invalid movement name"; return false; }
+        if (File.Exists(PathOf(to)) || File.Exists(EditsPathOf(to))) { message = $"'{to}' already exists"; return false; }
+        using (var tx = new StorageFiles())
+        {
+            tx.StageMove(PathOf(from), PathOf(to));
+            if (File.Exists(EditsPathOf(from))) tx.StageMove(EditsPathOf(from), EditsPathOf(to));
+            tx.Commit();
+        }
         foreach (var r in _replays.Where(r => r.Name == from))
         {
             r.Name = to;
@@ -2076,24 +2175,49 @@ public partial class FakeMimic : BasePlugin
 
     string RenameFolder(string from, string to)
     {
-        var dir = Path.Combine(MapRoot, from);
-        if (from == to) return "same name";
-        if (Directory.Exists(Path.Combine(MapRoot, to))) return $"folder '{to}' already exists";
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return "same name";
+        if (!StorageFiles.SafeName(to)) return "invalid folder name";
         if (_recName != null || _take != null) return "stop the recording first";
-        if (Directory.Exists(dir)) Directory.Move(dir, Path.Combine(MapRoot, to));
+        var dir = Path.Combine(MapRoot, from);
+        var dest = Path.Combine(MapRoot, to);
         var takes = Path.Combine(FakeDemoPaths.Takes, Server.MapName, from);
-        if (Directory.Exists(takes))
+        var moved = Path.Combine(FakeDemoPaths.Takes, Server.MapName, to);
+        var selected = _category == from ? to : _category;
+        try
         {
-            var moved = Path.Combine(FakeDemoPaths.Takes, Server.MapName, to);
-            Directory.Move(takes, moved);
-            var log = Path.Combine(moved, "takes.json");
-            if (File.Exists(log))
-                File.WriteAllText(log, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(log),
-                    $"(\"Folder\"\\s*:\\s*)\"{System.Text.RegularExpressions.Regex.Escape(from)}\"", $"$1\"{to}\""));
+            return TakeStorage.Locked(() =>
+            {
+                if (Directory.Exists(dest) || File.Exists(dest) || Directory.Exists(moved) || File.Exists(moved))
+                    return $"folder '{to}' already exists";
+                using var tx = new StorageFiles();
+                if (Directory.Exists(takes))
+                {
+                    var log = Path.Combine(takes, "takes.json");
+                    if (File.Exists(log))
+                    {
+                        var rows = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(log)) as System.Text.Json.Nodes.JsonArray
+                            ?? throw new InvalidDataException($"Invalid demo journal: {log}");
+                        bool changed = false;
+                        foreach (var node in rows)
+                        {
+                            if (node is not System.Text.Json.Nodes.JsonObject row) throw new InvalidDataException($"Invalid demo journal: {log}");
+                            if (row["Folder"] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var previous) && previous == from)
+                            { row["Folder"] = to; changed = true; }
+                        }
+                        if (changed) tx.StageText(log, rows.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    }
+                }
+                tx.StageText(RecentPath, string.Join(Environment.NewLine, RecentFolders().Select(f => f == from ? to : f).Prepend(selected).Distinct())
+                    + Environment.NewLine);
+                if (Directory.Exists(dir)) tx.StageMove(dir, dest, directory: true);
+                if (Directory.Exists(takes)) tx.StageMove(takes, moved, directory: true);
+                tx.Commit();
+                _category = selected;
+                return $"folder '{from}' renamed to '{to}'";
+            });
         }
-        if (_category == from) _category = to;
-        File.WriteAllLines(RecentPath, RecentFolders().Prepend(_category).Distinct());   // the renamed one moved to the end
-        return $"folder '{from}' renamed to '{to}'";
+        catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is System.Text.Json.JsonException)
+        { return $"could not rename folder '{from}': {ex.Message}"; }
     }
 
     void DeleteFolderMenu(CCSPlayerController p, string name, Action<CCSPlayerController> back, int page)
@@ -2118,12 +2242,15 @@ public partial class FakeMimic : BasePlugin
     {
         if (_recName != null || _take != null) return "stop the recording first";
         var dir = Path.Combine(MapRoot, name);
-        // its bots go too
-        if (name == _category) Clear();
+        // Remove the folder first; a failed recycle must not kick assigned bots.
         if (Directory.Exists(dir))
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(dir, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-        if (name == _category) _category = Categories().FirstOrDefault(c => c != name) ?? "default";
+        if (name == _category)
+        {
+            Clear();
+            _category = Categories().FirstOrDefault(c => c != name) ?? "default";
+        }
         File.WriteAllLines(RecentPath, RecentFolders());
         return $"folder '{name}' moved to the Recycle Bin, now in '{_category}'";
     }
@@ -2322,7 +2449,7 @@ public partial class FakeMimic : BasePlugin
     [ConsoleCommand("fm_rectoggle", "fm_rectoggle - record a movement under the next free name / stop and save it")]
     public void CmdRecToggle(CCSPlayerController? caller, CommandInfo cmd)
     {
-        if (_recName != null) { Tell(caller, "Movement saved", StopRec()); return; }
+        if (_recName != null) { Tell(caller, "Movement recording", StopRec()); return; }
         var name = NextName();
         // over bots the recording starts with them, half a second later
         if (_replays.Count > 0) { Tell(caller, $"REC {name}", RecordOver(name)); return; }

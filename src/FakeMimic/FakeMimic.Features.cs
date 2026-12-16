@@ -61,8 +61,15 @@ public class RecordingEdits
 
     public void Save(string path)
     {
+        using var tx = new StorageFiles();
+        tx.StageText(path, Serialize());
+        tx.Commit();
+    }
+
+    internal string Serialize()
+    {
         var ci = System.Globalization.CultureInfo.InvariantCulture;
-        File.WriteAllLines(path, new[]
+        return string.Join(Environment.NewLine, new[]
         {
             $"offset={OffsetTicks}",
             $"dx={Dx.ToString(ci)}", $"dy={Dy.ToString(ci)}", $"dz={Dz.ToString(ci)}", $"yaw={Yaw.ToString(ci)}",
@@ -71,7 +78,7 @@ public class RecordingEdits
             $"bot_name={BotName}",
             $"skins={Skins}",
             $"primary_weapon={PrimaryReplacement}", $"pistol_weapon={PistolReplacement}",
-        });
+        }) + Environment.NewLine;
     }
 
     public bool Moved => Dx != 0 || Dy != 0 || Dz != 0 || Yaw != 0;
@@ -472,14 +479,20 @@ public partial class FakeMimic
 
     // ---------------- takes ----------------
 
-    string? _take;   // demo name of the running take
-
-    string NextTakeName()
+    string? _take;
+    int _takeGeneration;
+    bool _takeCommandIssued;
+    // Keep names reserved even when the file has not appeared yet (GOTV closes asynchronously).
+    static readonly HashSet<string> TakeNames = new(StringComparer.OrdinalIgnoreCase);
+    string NextTakeName(string game)
     {
-        var game = Path.GetFullPath(Path.Combine(Server.GameDirectory, "csgo"));
-        var i = 1;
-        while (File.Exists(Path.Combine(game, $"{_category}_demo{i}.dem"))) i++;
-        return $"{_category}_demo{i}";
+        var prefix = new string(_category.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_').Take(80).ToArray());
+        if (prefix.Length == 0) prefix = "take";
+        for (int i = 1; ; i++)
+        {
+            var name = $"{prefix}_demo{i}";
+            if (TakeStorage.FindDemo(game, name) == null && TakeNames.Add(Path.Combine(game, name))) return name;
+        }
     }
 
     string StartTake()
@@ -487,46 +500,62 @@ public partial class FakeMimic
         if (_take != null) return $"demo '{_take}' is already recording";
         if (_bc == null) return "CS2-Bot-Controller is not installed";
         ClearPaths();
-        _take = NextTakeName();
-        var name = _take;
-        // the bots respawn in this tick and start in the next one: the demo starts with them
-        Go();
-        Server.NextFrame(() =>
+        var game = Path.GetFullPath(Server.GameDirectory);
+        var name = _take = NextTakeName(game);
+        var generation = ++_takeGeneration;
+        try
         {
-            Server.ExecuteCommand($"tv_record {name}");
-            FireTakeStarted(name);
-        });
+            Go();
+            Server.NextFrame(() =>
+            {
+                if (generation != _takeGeneration || _take != name) return;
+                _takeCommandIssued = true;
+                Server.ExecuteCommand($"tv_record {name}");
+                FireTakeStarted(name);
+            });
+        }
+        catch
+        {
+            ++_takeGeneration;
+            _take = null;
+            throw;
+        }
         return $"demo '{name}': bots and recording started. H > Stop demo (or DEL) to finish";
     }
 
-    // Cancel (F7, the menu) or the player died: the demo file is deleted once tv_stoprecord has closed it
-    string CancelTake(string why)
+    string FinishTake(bool cancelled, string why)
     {
-        if (_take == null) return "no demo is recording";
-        var name = _take;
-        Server.ExecuteCommand("tv_stoprecord");
-        Halt();
-        FireTakeStopped(cancelled: true);
+        if (_take is not { } name) return "no demo is recording";
+        var started = _takeCommandIssued;
+        var game = Path.GetFullPath(Server.GameDirectory);
+        ++_takeGeneration;
         _take = null;
-        var file = Path.Combine(Path.GetFullPath(Path.Combine(Server.GameDirectory, "csgo")), name + ".dem");
-        void TryDelete(int left)
+        _takeCommandIssued = false;
+        if (started) Server.ExecuteCommand("tv_stoprecord");
+        Halt();
+        if (cancelled && started)
         {
-            try { if (File.Exists(file)) File.Delete(file); }
-            catch (IOException) { if (left > 0) AddTimer(1f, () => TryDelete(left - 1)); }
+            void TryDelete(int left)
+            {
+                try
+                {
+                    if (TakeStorage.FindDemo(game, name) is { } file) { File.Delete(file); return; }
+                }
+                catch (Exception ex) when (StorageFiles.IsFailure(ex))
+                { if (left == 0) Server.PrintToConsole($"[FM] could not remove cancelled demo '{name}': {ex.Message}"); }
+                if (left > 0) AddTimer(1f, () => TryDelete(left - 1));
+            }
+            AddTimer(1f, () => TryDelete(5));
         }
-        AddTimer(1f, () => TryDelete(5));
-        return $"demo '{name}' {why}: deleted";
+        try { FireTakeStopped(cancelled); }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        { return $"demo stopped; '{name}.dem' kept, journal not saved: {ex.Message}"; }
+        if (!started) return $"demo '{name}' stopped before recording began";
+        return cancelled ? $"demo '{name}' {why}; cleanup queued" : $"demo stopped: {name}.dem";
     }
 
-    string StopTake()
-    {
-        Server.ExecuteCommand("tv_stoprecord");
-        Halt();
-        var msg = _take != null ? $"demo saved: {_take}.dem" : "demo stopped";
-        FireTakeStopped();
-        _take = null;
-        return msg;
-    }
+    string CancelTake(string why) => FinishTake(cancelled: true, why);
+    string StopTake() => FinishTake(cancelled: false, "stopped");
 
     [ConsoleCommand("fm_take", "fm_take - record a demo (all bots play), again to stop it")]
     public void CmdTake(CCSPlayerController? caller, CommandInfo cmd) =>

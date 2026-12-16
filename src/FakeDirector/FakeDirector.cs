@@ -26,6 +26,8 @@ public class TakeRecord
     public List<TakeBot> Bots { get; set; } = new();
     public int Stars { get; set; }               // 0 = not rated, 1..5
     public string Note { get; set; } = "";
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
     // the first take log of 0.6.1 builds had a verdict instead of stars: read, turned into stars, not written
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Best { get; set; }
@@ -76,7 +78,7 @@ public class FakeDirector : BasePlugin
         _fm.BotsStarted += ClearPreview;   // the player's own start: the preview's routes would not match
         _fm.MapCleared += OnMapCleared;
         _fm.TakeStopped += OnTakeStopped;
-        _fm.AddMainMenuItem(() => new ApiMenuItem("Demos ›", p => { _folder = null; TakesMenu(p); }) { Bind = "fm_open demos", Value = Load(LogPath(Server.MapName, _fm.Folder)).Count.ToString() });
+        _fm.AddMainMenuItem(() => new ApiMenuItem("Demos ›", p => { _folder = null; TakesMenu(p); }) { Bind = "fm_open demos", Value = DisplayTakes(LogPath(Server.MapName, _fm.Folder), out var error).Count.ToString() + (error == null ? "" : " (!)") });
     }
 
     public override void Unload(bool hotReload) => ClearPreview();
@@ -99,40 +101,131 @@ public class FakeDirector : BasePlugin
 
     List<TakeRecord> Load(string path)
     {
-        var takes = File.Exists(path) ? JsonSerializer.Deserialize<List<TakeRecord>>(File.ReadAllText(path)) ?? new() : new();
+        List<TakeRecord> takes;
+        try
+        {
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            takes = JsonSerializer.Deserialize<List<TakeRecord>>(input)
+                ?? throw new InvalidDataException($"Invalid demo journal: {path}");
+            if (takes.Any(t => t == null || !TakeStorage.SafeDemo(t.Demo) || t.Bots == null || t.Note == null))
+                throw new InvalidDataException($"Invalid demo journal record: {path}");
+        }
+        catch (FileNotFoundException) { return new(); }
+        catch (JsonException ex) { throw new InvalidDataException($"Invalid demo journal: {path}", ex); }
         foreach (var t in takes.Where(t => t.Stars == 0 && (t.Best || !string.IsNullOrEmpty(t.Verdict))))
             t.Stars = t.Best ? 5 : t.Verdict switch { "good" => 4, "ok" => 3, "bad" => 1, _ => 0 };
         foreach (var t in takes) (t.Best, t.Verdict) = (false, null);
         return takes;
     }
 
-    void Save(string path, List<TakeRecord> takes) => File.WriteAllText(path, JsonSerializer.Serialize(takes, Json));
+    List<TakeRecord> DisplayTakes(string path, out string? error)
+    {
+        try { error = null; return Load(path); }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        { error = ex.Message; return new(); }
+    }
+
+    void ChangeLog(string path, Action<List<TakeRecord>, StorageFiles> change) => TakeStorage.Locked(() =>
+    {
+        var takes = Load(path);
+        using var tx = new StorageFiles();
+        change(takes, tx);
+        tx.StageWrite(path, stream => JsonSerializer.Serialize(stream, takes, Json));
+        tx.Commit();
+        return true;
+    });
+
+    static TakeRecord SelectedTake(List<TakeRecord> takes, string demo, DateTime? started = null)
+    {
+        var matches = takes.Where(t => string.Equals(t.Demo, demo, StringComparison.OrdinalIgnoreCase) &&
+            (started == null || t.Started == started)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : throw new IOException($"Demo '{demo}' changed or is ambiguous; refresh the list.");
+    }
+
+    void EditTake(CCSPlayerController player, string path, TakeRecord selected, Action<TakeRecord> edit)
+    {
+        try { ChangeLog(path, (all, _) => edit(SelectedTake(all, selected.Demo, selected.Started))); }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex)) { _fm?.Say(player, ex.Message); }
+    }
+
+    readonly Queue<TakeInfo> _pendingTakes = new();
+
+    void SaveTake(TakeInfo info)
+    {
+        var path = LogPath(info.Map, info.Folder);
+        ChangeLog(path, (takes, _) =>
+        {
+            if (takes.Any(t => string.Equals(t.Demo, info.Demo, StringComparison.OrdinalIgnoreCase) && t.Started == info.Started))
+                return; // same event retried, not another row
+            takes.Add(new TakeRecord
+            {
+                Demo = info.Demo,
+                Started = info.Started,
+                Seconds = ((info.Stopped ?? DateTime.Now) - info.Started).TotalSeconds,
+                Bots = info.Bots.ToList(),
+            });
+        });
+    }
 
     void OnTakeStopped(TakeInfo info)
     {
-        if (info.Cancelled) return;   // its demo is deleted
-        var path = LogPath(info.Map, info.Folder);
-        var takes = Load(path);
-        takes.Add(new TakeRecord
+        if (info.Cancelled) return;
+        try { SaveTake(info); }
+        catch (Exception original) when (StorageFiles.IsFailure(original))
         {
-            Demo = info.Demo,
-            Started = info.Started,
-            Seconds = ((info.Stopped ?? DateTime.Now) - info.Started).TotalSeconds,
-            Bots = info.Bots.ToList(),
-        });
-        Save(path, takes);
+            _pendingTakes.Enqueue(info);
+            var recovery = "Metadata pending in memory until game exit.";
+            try
+            {
+                var path = PendingPath(info);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                StorageFiles.Write(path, stream => JsonSerializer.Serialize(stream, info, Json));
+                recovery = $"Metadata saved in {path}.";
+            }
+            catch (Exception ex) when (StorageFiles.IsFailure(ex)) { Logger.LogWarning("Demo metadata recovery: {Message}", ex.Message); }
+            throw new IOException($"{original.Message} {recovery} Retry with fd_savetakes.", original);
+        }
     }
 
-    // tv_record writes the demo into the game's csgo folder
-    string? DemoFile(string demo)
+    static string PendingRoot => Path.Combine(FakeDemoPaths.Takes, "_pending");
+    static string PendingPath(TakeInfo info) => Path.Combine(PendingRoot,
+        $"{info.Started.Ticks}-{info.Demo}.json");
+
+    [CounterStrikeSharp.API.Core.Attributes.Registration.ConsoleCommand("fd_savetakes", "fd_savetakes - retry failed demo journal entries")]
+    public void CmdSaveTakes(CCSPlayerController? caller, CounterStrikeSharp.API.Modules.Commands.CommandInfo cmd)
     {
-        foreach (var dir in new[] { Path.Combine(Server.GameDirectory, "csgo"), Server.GameDirectory })
+        var messages = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var count = _pendingTakes.Count;
+        for (int i = 0; i < count; i++)
         {
-            var f = Path.Combine(dir, demo + ".dem");
-            if (File.Exists(f)) return f;
+            var info = _pendingTakes.Dequeue();
+            try { RetryTake(info, PendingPath(info)); }
+            catch (Exception ex) when (StorageFiles.IsFailure(ex)) { _pendingTakes.Enqueue(info); messages.Add(ex.Message); }
         }
-        return null;
+        if (Directory.Exists(PendingRoot))
+            foreach (var file in Directory.EnumerateFiles(PendingRoot, "*.json"))
+                try
+                {
+                    if (seen.Contains(file)) continue;
+                    var info = JsonSerializer.Deserialize<TakeInfo>(File.ReadAllText(file));
+                    if (info == null || info.Cancelled || info.Bots == null || !TakeStorage.SafeDemo(info.Demo) ||
+                        !StorageFiles.SafeName(info.Map) || !StorageFiles.SafeName(info.Folder))
+                        throw new InvalidDataException($"Invalid pending demo metadata: {file}");
+                    RetryTake(info, file);
+                }
+                catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is JsonException) { messages.Add(ex.Message); }
+        cmd.ReplyToCommand("[FakeDirector] " + (messages.Count == 0 ? $"journal retries saved: {seen.Count}" : string.Join("; ", messages)));
+
+        void RetryTake(TakeInfo info, string file)
+        {
+            SaveTake(info);
+            seen.Add(file);
+            File.Delete(file);
+        }
     }
+
+    string? DemoFile(string demo) => TakeStorage.FindDemo(Server.GameDirectory, demo);
 
     // folders of this map that have takes, the shown one first
     List<string> Folders()
@@ -140,7 +233,7 @@ public class FakeDirector : BasePlugin
         var list = new List<string> { Folder };
         if (Directory.Exists(MapTakes))
             list.AddRange(Directory.GetDirectories(MapTakes).Select(Path.GetFileName).OfType<string>()
-                .Where(f => Load(LogPath(Server.MapName, f)).Count > 0).Order());
+                .Where(f => DisplayTakes(LogPath(Server.MapName, f), out var error).Count > 0 || error != null).Order());
         if (_fm != null) list.Add(_fm.Folder);
         return list.Distinct().ToList();
     }
@@ -167,7 +260,7 @@ public class FakeDirector : BasePlugin
         var folders = Folders();
         var many = folders.Count > ShownFolders;
         var shown = folders.Take(ShownFolders).ToList();
-        var takes = Load(CurrentLog);
+        var takes = DisplayTakes(CurrentLog, out var error);
         takes.Reverse();   // newest first
         if (_sort == 1) takes = takes.OrderByDescending(t => t.Stars).ToList();   // stable: newest first among equal
         var pages = Math.Max(1, (takes.Count + PerPage - 1) / PerPage);
@@ -194,10 +287,10 @@ public class FakeDirector : BasePlugin
             };
         items.AddRange(takes.Skip(page * PerPage).Take(PerPage).Select(Entry));
         if (takes.Count == 0)
-            items.Add(new("No demos here yet: Record demo on the main screen", _ => { }) { Kind = ApiRowKind.Info });
+            items.Add(new(error ?? "No demos here yet: Record demo on the main screen", _ => { }) { Kind = ApiRowKind.Info });
         if (pages > 1) items.Add(new($"More ({page + 1}/{pages})", pl => TakesMenu(pl, (page + 1) % pages)));
         if (!_fm.DesktopAvailable) { _fm.ShowMenu(p, "Demos", items, pl => _fm.OpenModulesMenu(pl)); return; }
-        var desktop = items.Take(2).ToList();
+        var desktop = items.Take(error == null ? 2 : 3).ToList();
         var path = CurrentLog;
         foreach (var t in takes)
         {
@@ -205,9 +298,7 @@ public class FakeDirector : BasePlugin
             desktop.Add(new("Rating", _ => { }) {
                 Kind = ApiRowKind.Stars, Options = Enumerable.Repeat("★", 5).ToList(), Selected = t.Stars - 1,
                 Choose = (pl, i) => {
-                    var all = Load(path);
-                    var take = all.FirstOrDefault(x => x.Demo == t.Demo);
-                    if (take != null) { take.Stars = take.Stars == i + 1 ? 0 : i + 1; Save(path, all); }
+                    EditTake(pl, path, t, take => take.Stars = take.Stars == i + 1 ? 0 : i + 1);
                     TakesMenu(pl, page);
                 }
             });
@@ -231,7 +322,7 @@ public class FakeDirector : BasePlugin
         page = Math.Clamp(page, 0, pages - 1);
         var items = folders.Skip(page * perPage).Take(perPage).Select(f => new ApiMenuItem(f, pl => { _folder = f; TakesMenu(pl); })
         {
-            Value = Load(LogPath(Server.MapName, f)).Count.ToString(), On = f == Folder,
+            Value = DisplayTakes(LogPath(Server.MapName, f), out var error).Count.ToString() + (error == null ? "" : " (!)"), On = f == Folder,
         }).ToList();
         if (pages > 1) items.Add(new($"More ({page + 1}/{pages})", pl => FoldersMenu(pl, (page + 1) % pages)));
         _fm.ShowDesktop(p, $"Demos on {Server.MapName}", items, pl => TakesMenu(pl), "list",
@@ -245,12 +336,12 @@ public class FakeDirector : BasePlugin
     {
         if (_fm == null) return;
         var path = CurrentLog;
-        var takes = Load(path);
+        var takes = DisplayTakes(path, out _);
         var t = takes.FirstOrDefault(x => x.Demo == demo);
         if (t == null) { TakesMenu(p); return; }
         var file = DemoFile(demo);
         if (_bot >= t.Bots.Count) _bot = -1;
-        void Change(CCSPlayerController pl, Action change) { change(); Save(path, takes); TakeMenu(pl, demo); }
+        void Change(CCSPlayerController pl, Action<TakeRecord> change) { EditTake(pl, path, t, change); TakeMenu(pl, demo); }
         var bytes = file != null ? new FileInfo(file).Length : 0;
         var size = file == null ? "demo file is gone" : bytes < 1048576 ? $"{bytes / 1024} KB" : $"{bytes / 1048576.0:0.#} MB";
         var picked = _bot >= 0 ? t.Bots[_bot] : null;
@@ -272,7 +363,7 @@ public class FakeDirector : BasePlugin
             {
                 Kind = ApiRowKind.Stars, Options = Enumerable.Repeat("★", 5).ToList(), Selected = t.Stars - 1,
                 // the last lit star again: not rated
-                Choose = (pl, i) => Change(pl, () => t.Stars = t.Stars == i + 1 ? 0 : i + 1),
+                Choose = (pl, i) => Change(pl, fresh => fresh.Stars = fresh.Stars == i + 1 ? 0 : i + 1),
             },
             new("Preview: bots play it", pl => { if (_preview == demo) StopPreview(); else Preview(pl, t); TakeMenu(pl, demo); })
             {
@@ -286,13 +377,7 @@ public class FakeDirector : BasePlugin
             }) { Faded = picked == null, Value = picked?.BotName ?? "pick a bot" },
             new(t.Note.Length > 0 ? $"Note: {t.Note}" : "Add a note", pl => _fm.Ask(pl, "note for this demo", (pl2, text) =>
             {
-                var all = Load(path);
-                var x = all.FirstOrDefault(y => y.Demo == demo);
-                if (x == null) return;
-                x.Note = text.Length > 60 ? text[..60] : text;
-                Save(path, all);
-                _fm.Say(pl2, $"note saved: {x.Note}");
-                TakeMenu(pl2, demo);
+                Change(pl2, fresh => fresh.Note = text.Length > 60 ? text[..60] : text);
             })) { Value = "chat" },
             new("Files ›", pl => FilesMenu(pl, demo)),
         };
@@ -349,7 +434,8 @@ public class FakeDirector : BasePlugin
     {
         var p = caller ?? FakeDemoPlayers.All().FirstOrDefault(x => x is { IsValid: true, IsBot: false, IsHLTV: false });
         if (p == null) return;
-        var last = Load(CurrentLog).Where(t => DemoFile(t.Demo) != null).MaxBy(t => t.Started);
+        var last = DisplayTakes(CurrentLog, out var error).Where(t => DemoFile(t.Demo) != null).MaxBy(t => t.Started);
+        if (error != null) { _fm?.Say(p, error); return; }
         if (last == null) { _fm?.Say(p, $"no demos in {Folder} yet"); return; }
         ClearPreview();
         p.PrintToCenter($"Watch {last.Demo}");
@@ -383,17 +469,21 @@ public class FakeDirector : BasePlugin
     {
         now = demo;
         var name = new string(text.Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-').ToArray());
-        if (name.Length == 0) return "a name of latin letters, digits, _ or -";
+        if (!TakeStorage.SafeDemo(name)) return "a name of latin letters, digits, _ or -";
         var path = CurrentLog;
-        var takes = Load(path);
-        if (takes.Any(t => t.Demo == name) || DemoFile(name) != null) return $"'{name}' already exists";
-        var t = takes.FirstOrDefault(x => x.Demo == demo);
-        if (t == null) return $"no demo '{demo}'";
-        var file = DemoFile(demo);
-        try { if (file != null) File.Move(file, Path.Combine(Path.GetDirectoryName(file)!, name + ".dem")); }
-        catch (IOException e) { return $"could not rename the file: {e.Message}"; }
-        t.Demo = name;
-        Save(path, takes);
+        try
+        {
+            ChangeLog(path, (takes, tx) =>
+            {
+                if (takes.Any(t => string.Equals(t.Demo, name, StringComparison.OrdinalIgnoreCase)) || DemoFile(name) != null)
+                    throw new IOException($"'{name}' already exists");
+                var t = SelectedTake(takes, demo);
+                if (DemoFile(demo) is { } file) tx.StageMove(file, Path.Combine(Path.GetDirectoryName(file)!, name + ".dem"));
+                t.Demo = name;
+            });
+        }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        { return "Could not rename demo: " + ex.Message; }
         if (_preview == demo) _preview = name;
         now = name;
         return $"renamed to {name}";
@@ -408,11 +498,18 @@ public class FakeDirector : BasePlugin
             new($"Yes, delete {demo}.dem", pl =>
             {
                 if (CurrentLog != path) { _fm.Say(pl, "Folder changed, nothing deleted"); TakesMenu(pl); return; }
-                var takes = Load(path);
-                takes.RemoveAll(x => x.Demo == demo);
-                Save(path, takes);
-                var file = DemoFile(demo);
-                if (file != null) File.Delete(file);
+                string? file = null;
+                try
+                {
+                    ChangeLog(path, (takes, tx) =>
+                    {
+                        takes.Remove(SelectedTake(takes, demo));
+                        file = DemoFile(demo);
+                        if (file != null) tx.StageRemove(file);
+                    });
+                }
+                catch (Exception ex) when (StorageFiles.IsFailure(ex))
+                { _fm.Say(pl, "Could not delete demo: " + ex.Message); TakesMenu(pl); return; }
                 if (_preview == demo) StopPreview();
                 _fm!.Say(pl, file != null ? $"deleted {demo}.dem" : $"removed '{demo}' from the list (demo file was already gone)");
                 TakesMenu(pl);
