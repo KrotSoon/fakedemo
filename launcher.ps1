@@ -237,6 +237,10 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
       </Setter>
     </Style>
 
+    <Style x:Key="ReadOnlyField" TargetType="TextBox" BasedOn="{StaticResource Field}">
+      <Setter Property="IsReadOnly" Value="True"/>
+    </Style>
+
     <Style x:Key="Card" TargetType="Border">
       <Setter Property="CornerRadius" Value="14"/>
       <Setter Property="Background" Value="#0DFFFFFF"/>
@@ -558,7 +562,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
           <TextBlock Style="{StaticResource Caption}" Text="Папка CS2" Margin="2,0,0,4"/>
           <DockPanel>
             <Button x:Name="BtnBrowse" DockPanel.Dock="Right" Style="{StaticResource Small}" Content="Обзор" Margin="8,0,0,0"/>
-            <TextBox x:Name="TbCs2" Style="{StaticResource Field}" IsReadOnly="True"/>
+            <TextBox x:Name="TbCs2" Style="{StaticResource ReadOnlyField}"/>
           </DockPanel>
 
           <TextBlock Style="{StaticResource Caption}" Text="Аккаунт Steam (бинды для unfake, права в плагинах)"/>
@@ -620,14 +624,14 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
           <TextBlock Style="{StaticResource Caption}" Text="Папка HLAE"/>
           <DockPanel>
             <Button x:Name="BtnHlaeDir" DockPanel.Dock="Right" Style="{StaticResource Small}" Content="Обзор" Margin="8,0,0,0"/>
-            <TextBox x:Name="TbHlae" Style="{StaticResource Field}" IsReadOnly="True"/>
+            <TextBox x:Name="TbHlae" Style="{StaticResource ReadOnlyField}"/>
           </DockPanel>
 
           <StackPanel x:Name="HlaeMore">
             <TextBlock Style="{StaticResource Caption}" Text="Папка записи (V3 включается в демке сам, клавиши — fehelp)"/>
             <DockPanel>
               <Button x:Name="BtnRecDir" DockPanel.Dock="Right" Style="{StaticResource Small}" Content="Обзор" Margin="8,0,0,0"/>
-              <TextBox x:Name="TbRecDir" Style="{StaticResource Field}" IsReadOnly="True"/>
+              <TextBox x:Name="TbRecDir" Style="{StaticResource ReadOnlyField}"/>
             </DockPanel>
 
             <Border x:Name="HlaeCfgCard" Style="{StaticResource ClickCard}" Margin="0,12,0,0" Padding="12,10">
