@@ -615,7 +615,7 @@ class OverlayForm : Form
             scaleRoot.BroadcastScale("{\"" + args[0] + "\":" + args[1] + "}");
         }
         else if (msg == "cancelScale" && _module == "settings") _main?.CancelScalePreview();
-        else if (_open && _module != "settings" && _module != "notice" && !_previewSizing && Regex.IsMatch(msg, @"^previewBounds [0-9]{2,5} [0-9]{2,5}$"))
+        else if (_open && _module != "notice" && !_previewSizing && Regex.IsMatch(msg, @"^previewBounds [0-9]{2,5} [0-9]{2,5}$"))
         {
             var args = msg.Split(' ');
             var dpi = DeviceDpi / 96.0;

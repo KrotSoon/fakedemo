@@ -632,7 +632,7 @@ function panelButton(text,name,cls="",before=null){
 }
 let previewDrawingScale=null,previewEffect=null;
 function previewScale(value){
-  if(!screen||screen.closed||screen.panel==="settings"||previewDrawingScale===value)return;
+  if(!screen||screen.closed||previewDrawingScale===value)return;
   // A covered WebView may not run requestAnimationFrame while a different panel owns the pointer.
   // Submit the transform immediately; the browser still animates it on the compositor.
   if(previewDrawingScale===null){
@@ -770,7 +770,7 @@ function range(min,max,value,change,step=1){
   const r=el("input","Grow");r.type="range";Object.assign(r,{min,max,value,step});
   r.onchange=()=>change(+r.value);return r;
 }
-let accentOpen=false;
+let accentOpen=false,settingsScaleDrag=null;
 function settings(root){
   if(accentOpen)return palette(root,null);
   const st=state(screen);
@@ -787,21 +787,72 @@ function settings(root){
   }
   for(const [key,t,min,max] of [["scale","Масштаб",60,150],["opacity","Непрозрачность",40,100]]){
     const n=el("b","",prefs[key]+"%"),r=range(min,max,prefs[key],v=>saveUI(key,v));
-    r.oninput=()=>{
+    const preview=()=>{
       n.textContent=r.value+"%";
       if(key!=="scale"){saveUI(key,+r.value);return;}
-      if(r.isConnected)send("previewScale "+r.value);
+      if(r.isConnected){previewScale(+r.value);send("previewScale "+r.value);}
     };
-    if(key==="scale")r.onpointercancel=()=>{
-      r.value=prefs.scale;n.textContent=prefs.scale+"%";
-      send("cancelScale");
-    };
-    if(key==="scale")r.onchange=()=>{
-      cancelAnimationFrame(scaleFrame);scaleFrame=0;
-      displayScale=prefs.scale=+r.value;
-      send("commitScale "+prefs.scale);
-      store("ui",prefs);styleUI();geometry(screen);fit();
-    };
+    r.oninput=preview;
+    if(key==="scale"){
+      r.dataset.scaleSlider="1";
+      n.dataset.scaleReadout="1";
+      const apply=(value=+r.value)=>{
+        cancelAnimationFrame(scaleFrame);scaleFrame=0;
+        prefs={...prefs,scale:value};
+        send("commitScale "+value);
+        store("ui",prefs);
+        if(!finishScalePreview(value)){displayScale=value;styleUI();geometry(screen);fit();}
+      };
+      const show=value=>{
+        const current=menu.querySelector("[data-scale-slider]");
+        const readout=menu.querySelector("[data-scale-readout]");
+        if(current)current.value=value;
+        if(readout)readout.textContent=value+"%";
+      };
+      if(settingsScaleDrag)show(settingsScaleDrag.current);
+      r.onchange=()=>apply(); // arrows, Home and End still use the native range control
+      r.onpointerdown=e=>{
+        if(!e.isPrimary||e.button!==0||settingsScaleDrag)return;
+        e.preventDefault();
+        r.focus({preventScroll:true});
+        const track=r.getBoundingClientRect(),thumb=Math.max(6,track.height/2);
+        // Keep the original track coordinates and capture on the stable menu,
+        // not on the input which a scene refresh can replace during the drag.
+        const span=Math.max(1,track.width-2*thumb);
+        const thumbAt=track.left+thumb+(+r.value-min)*span/(max-min);
+        const initial=+r.value;
+        const value=Math.abs(e.clientX-thumbAt)<=thumb ? initial :
+          Math.round(clamp(min+(e.clientX-track.left-thumb)*(max-min)/span,min,max));
+        const drag={id:e.pointerId,x:e.screenX,value,span,current:initial};
+        const draw=value=>{
+          if(value===drag.current)return;
+          drag.current=value;show(value);previewScale(value);send("previewScale "+value);
+        };
+        const move=e=>{
+          if(drag.id===e.pointerId)draw(Math.round(clamp(drag.value+(e.screenX-drag.x)*(max-min)/drag.span,min,max)));
+        };
+        const clear=()=>{
+          settingsScaleDrag=null;
+          menu.removeEventListener("pointermove",move);
+          menu.removeEventListener("pointerup",up);
+          menu.removeEventListener("pointercancel",cancel);
+          menu.removeEventListener("lostpointercapture",cancel);
+          if(menu.hasPointerCapture(drag.id))menu.releasePointerCapture(drag.id);
+        };
+        const up=e=>{if(drag.id!==e.pointerId)return;move(e);clear();apply(drag.current);};
+        const cancel=e=>{
+          if(drag.id!==e.pointerId)return;
+          clear();show(prefs.scale);finishScalePreview(prefs.scale);send("cancelScale");
+        };
+        settingsScaleDrag=drag;
+        menu.addEventListener("pointermove",move);
+        menu.addEventListener("pointerup",up);
+        menu.addEventListener("pointercancel",cancel);
+        menu.addEventListener("lostpointercapture",cancel);
+        menu.setPointerCapture(drag.id);
+        draw(value);
+      };
+    }
     root.append(label(t,n),strip(r));
   }
   const colors=label("Акцентный цвет",el("span"));
