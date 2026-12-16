@@ -45,13 +45,21 @@ $manifest = ConvertTo-Json -Depth 4 ([ordered]@{schema=1;version=$ver;files=$pro
 $null = New-Item -ItemType Directory -Force $OutputDir
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $epoch = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+function Add-PackageFile($zip,[string]$source,[string]$name) {
+  $e = $zip.CreateEntry($name,'Optimal')
+  $e.LastWriteTime = $epoch
+  $inputFile = [IO.File]::OpenRead($source)
+  try {
+    $stream = $e.Open()
+    try { $inputFile.CopyTo($stream) } finally { $stream.Dispose() }
+  } finally { $inputFile.Dispose() }
+}
 function New-Package([string]$name,[switch]$Full) {
   $path = Join-Path $OutputDir $name
   $z = [IO.Compression.ZipFile]::Open($path,[IO.Compression.ZipArchiveMode]::Create,[Text.Encoding]::UTF8)
   try {
     foreach ($rel in $paths) {
-      $e = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,(Join-Path $root $rel),"FakeDemo/$rel",'Optimal')
-      $e.LastWriteTime = $epoch
+      Add-PackageFile $z (Join-Path $root $rel) "FakeDemo/$rel"
     }
     $e = $z.CreateEntry('FakeDemo/package-manifest.json','Optimal')
     $e.LastWriteTime = $epoch
@@ -59,8 +67,7 @@ function New-Package([string]$name,[switch]$Full) {
     try { $writer.Write($manifest.Replace([Environment]::NewLine,"`n")+"`n") } finally { $writer.Dispose() }
     if ($Full) {
       foreach ($f in ($archives | Sort-Object)) {
-        $e = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,$f,"FakeDemo/deps/$(Split-Path -Leaf $f)",'Optimal')
-        $e.LastWriteTime = $epoch
+        Add-PackageFile $z $f "FakeDemo/deps/$(Split-Path -Leaf $f)"
       }
     }
   } finally { $z.Dispose() }
