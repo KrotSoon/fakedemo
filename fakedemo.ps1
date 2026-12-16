@@ -30,9 +30,6 @@ $SettingsFile = Join-Path $Data "settings.json"
 $ManifestFile = Join-Path $Data "installed.json"
 $LogFile = Join-Path $Data "last.log"
 $MetamodLine = "`t`t`tGame`tcsgo/addons/metamod"
-# what plugins_off.ps1 of 0.5 and older removed: used when there is no manifest
-$LegacyPaths = "panorama\layout\custom_game\fm_menu.vxml_c", "panorama\styles\custom_game\fm_menu.vcss_c",
-  "addons\metamod", "addons\counterstrikesharp", "addons\BotController", "addons\metamod.vdf", "addons\metamod_x64.vdf"
 $OwnTrees = "addons\metamod", "addons\counterstrikesharp", "addons\BotController"
 # netcon for this session only, when a workshop map has to be typed into the running game
 # and no own port is set in the launcher. CS2 listens on every interface while it runs, so the
@@ -202,18 +199,40 @@ function Default-Settings {
 
 function Load-Settings {
   $s = Default-Settings
-  if (Test-Path $SettingsFile) {
-    # a broken file (cut short, edited by hand) must not stop the launcher: it is kept aside, defaults are used
-    # read errors (the launcher saving it right now) are waited out; only text that does not parse is "broken"
+  if (Test-Path -LiteralPath $SettingsFile) {
     $raw = Retry-Io { [IO.File]::ReadAllText($SettingsFile, [Text.Encoding]::UTF8) } 25 200
-    $saved = try { $raw | ConvertFrom-Json } catch {
-      Copy-Item $SettingsFile (Join-Path $Data "settings.broken.json") -Force
-      Log "WARNING settings.json is broken (kept as settings.broken.json), defaults used: $($_.Exception.Message)"
-      $null
+    $bad = New-Object 'System.Collections.Generic.List[string]'
+    $saved = $null
+    try {
+      if (-not $raw.TrimStart().StartsWith('{')) { throw 'settings must be an object' }
+      $saved = $raw | ConvertFrom-Json -ErrorAction Stop
+    } catch { $bad.Add('JSON') }
+    if ($saved) {
+      foreach ($p in $saved.PSObject.Properties) {
+        $dst = $s.PSObject.Properties[$p.Name]
+        if (-not $dst) { continue }
+        $v = $p.Value
+        $ok = if ($dst.Value -is [bool]) { $v -is [bool] }
+              elseif ($dst.Name -eq 'NetconPort') { ($v -is [int] -or $v -is [long]) -and $v -ge 0 -and $v -le 65535 }
+              else { $v -is [string] -and $v.IndexOf([char]0) -lt 0 }
+        if ($ok) { $s.($dst.Name) = $v } else { $bad.Add($dst.Name) }
+      }
     }
-    if ($saved) { foreach ($p in $saved.PSObject.Properties) { if ($s.PSObject.Properties[$p.Name]) { $s.($p.Name) = $p.Value } } }
+    if ($bad.Count) {
+      $copy = Join-Path $Data 'settings.broken.json'
+      if (Test-Path -LiteralPath $copy) {
+        if ([IO.File]::ReadAllText($copy, [Text.Encoding]::UTF8) -cne $raw) {
+          $copy = Join-Path $Data ('settings.broken-' + [guid]::NewGuid().ToString('N') + '.json')
+          [IO.File]::Copy($SettingsFile, $copy)
+        }
+      } else { [IO.File]::Copy($SettingsFile, $copy) }
+      Log "WARNING invalid settings fields ($($bad -join ', ')); originals kept in $(Split-Path -Leaf $copy)"
+    }
   }
-  if (-not $s.Cs2Path -or -not (Test-Path ([IO.Path]::Combine($s.Cs2Path, "game\csgo\gameinfo.gi")))) { $s.Cs2Path = Find-Cs2 }
+  $validGame = try {
+    $s.Cs2Path -and (Test-Path -LiteralPath ([IO.Path]::Combine($s.Cs2Path, 'game\csgo\gameinfo.gi')) -PathType Leaf)
+  } catch { $false }
+  if (-not $validGame) { $s.Cs2Path = [string](Find-Cs2) }
   $s
 }
 
@@ -284,6 +303,7 @@ function Pick-Account($s) {
   if (-not $all) { throw "no CS2 binds found under $(Steam-Path)\userdata: start CS2 once normally" }
   $a = $all | Where-Object Id -eq $s.SteamAccount | Select-Object -First 1
   if ($a) { return $a }
+  if ($s.SteamAccount) { throw "selected Steam account not found; choose an existing profile or Automatic" }
   $active = [string](Get-ItemProperty "HKCU:\Software\Valve\Steam\ActiveProcess" -ErrorAction SilentlyContinue).ActiveUser
   $a = $all | Where-Object { $active -and $active -ne "0" -and $_.Id -eq $active } | Select-Object -First 1
   if ($a) { return $a }
@@ -585,8 +605,8 @@ function Install-OwnCfgDir([string]$src, [string]$cfg, [string]$sub, [string]$ba
 
 # fd_unfake.cfg: all your binds back (unbindall first: a config of yours may bind anything), and the saved
 # settings your own configs change back to their values (only saved ones reach the Steam profile)
-function Build-Unfake($s, [string]$target, [string[]]$touched = @()) {
-  $acc = Pick-Account $s
+function Build-Unfake($s, [string]$target, [string[]]$touched = @(), $Account) {
+  $acc = if ($Account) { $Account } else { Pick-Account $s }
   $snapshot = Join-Path $Data "backup\keys_$($acc.Id).vcfg"
   $src = $acc.Keys
   # CS2 writes binds to the profile on its own (ESC menu), so after a fake session it may hold fd_ binds
@@ -635,9 +655,9 @@ function Has-SessionBinds([string]$f, [string]$rx = $SessionBindRx) {
   $false
 }
 
-function Restore-OwnKeys($s, [switch]$AfterSession) {
+function Restore-OwnKeys($s, [switch]$AfterSession, $Account) {
   if (Cs2-Running) { return }
-  $acc = try { Pick-Account $s } catch { return }
+  $acc = if ($Account) { $Account } else { try { Pick-Account $s } catch { if ($s.SteamAccount) { throw }; return } }
   # after a fake session the profile is the clean copy taken at its start: your own configs may bind keys
   # to anything (not fd_ ...), and a session that ended without unfake left those binds
   $snapshot = Join-Path $Data "backup\keys_$($acc.Id).vcfg"
@@ -686,8 +706,64 @@ function Restore-OwnKeys($s, [switch]$AfterSession) {
   Log "your Steam binds had $n fake binds left: put back to your own"
 }
 
-function Install-Cfg($s) {
-  $cfg = Join-Path (Csgo $s) "cfg"
+# The stock custom-mode entry point is not ours: keep its original bytes until
+# the last FakeDemo session using this copy ends. Do not overwrite another edit.
+function Custom-CfgState([string]$csgo) {
+  $path = Join-Path $Data 'custom-cfg-lease.json'
+  if (-not (Test-Path -LiteralPath $path)) { return }
+  $j = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($j.Schema -ne 1 -or $j.Game -isnot [string] -or $j.Game -ne [IO.Path]::GetFullPath($csgo) -or
+      $j.Installed -notmatch '\A[0-9A-F]{64}\z' -or ($j.Before -isnot [string] -and $null -ne $j.Before)) {
+    throw 'custom cfg recovery belongs to another CS2 folder or is unreadable; keep the recovery file'
+  }
+  $j
+}
+
+function Text-Digest([byte[]]$bytes) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+}
+
+function Set-CustomCfg([string]$csgo, [string]$text) {
+  $f = Join-Path $csgo 'cfg\gamemode_custom_server.cfg'
+  $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+  $lease = Custom-CfgState $csgo
+  $digest = Text-Digest $bytes
+  if ($lease) {
+    if ($lease.Installed -eq $digest -and (Test-Path -LiteralPath $f) -and
+        (Get-FileHash -LiteralPath $f).Hash -eq $digest) { return }
+    Restore-CustomCfg $csgo
+  }
+  $before = if (Test-Path -LiteralPath $f) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) }
+  $null = New-Item -ItemType Directory -Force $Data
+  Write-Whole (Join-Path $Data 'custom-cfg-lease.json') (ConvertTo-Json @{Schema=1; Game=[IO.Path]::GetFullPath($csgo); Before=$before; Installed=$digest})
+  Write-Whole $f $text
+}
+
+function Restore-CustomCfg([string]$csgo) {
+  $j = Custom-CfgState $csgo
+  if (-not $j) { return }
+  $f = Join-Path $csgo 'cfg\gamemode_custom_server.cfg'
+  $exists = Test-Path -LiteralPath $f
+  $current = if ($exists) { (Get-FileHash -LiteralPath $f).Hash }
+  $original = if ($null -ne $j.Before) { ,([Convert]::FromBase64String($j.Before)) }
+  $beforeHash = if ($null -ne $original) { Text-Digest $original }
+  if ($current -eq $j.Installed) {
+    if ($null -ne $original) {
+      $temp = "$f.fakedemo-restore-$([guid]::NewGuid().ToString('N'))"
+      try { [IO.File]::WriteAllBytes($temp, $original); [IO.File]::Replace($temp, $f, [NullString]::Value) }
+      finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
+    } else { Remove-Item -LiteralPath $f -Force }
+  } elseif ($current -ne $beforeHash) {
+    throw 'custom mode config changed during FakeDemo; it was kept with the original in custom-cfg-lease.json'
+  }
+  Remove-Item -LiteralPath (Join-Path $Data 'custom-cfg-lease.json') -Force
+}
+
+function Install-Cfg($s, $Account) {
+  $csgo = Csgo $s
+  $null = Custom-CfgState $csgo
+  $cfg = Join-Path $csgo "cfg"
   $binds = @(Key-Binds)
   foreach ($f in Get-ChildItem (Join-Path $Here "game\cfg\*.cfg")) {
     $text = [IO.File]::ReadAllText($f.FullName) -replace '\{\{VERSION\}\}', $Version
@@ -700,7 +776,8 @@ function Install-Cfg($s) {
       $lines = foreach ($b in $binds | Where-Object Key) { "echo `"  $($b.Key.ToUpper().PadRight(11)) $($b.Help)`"" }
       $text = $text.Replace("//{{KEYS}}", ($lines -join "`r`n"))
     }
-    [IO.File]::WriteAllText((Join-Path $cfg $f.Name), $text)
+    if ($f.Name -eq "gamemode_custom_server.cfg") { Set-CustomCfg $csgo $text }
+    else { [IO.File]::WriteAllText((Join-Path $cfg $f.Name), $text) }
   }
   Log "configs $Version copied to $cfg"
   try { Write-WsCfg $s $cfg } catch { Log "WARNING workshop map list not written: $($_.Exception.Message)" }
@@ -713,7 +790,7 @@ function Install-Cfg($s) {
     $touched += "fps_max"
     try { $touched += @(Install-HlaeCfgs $cfg) } catch { Log "WARNING your HLAE configs not installed: $($_.Exception.Message)" }
   }
-  try { Build-Unfake $s (Join-Path $cfg "fd_unfake.cfg") $touched } catch { Log "WARNING fd_unfake.cfg not rebuilt: $($_.Exception.Message)" }
+  try { Build-Unfake $s (Join-Path $cfg "fd_unfake.cfg") $touched -Account $Account } catch { if ($Account) { throw }; Log "WARNING fd_unfake.cfg not rebuilt: $($_.Exception.Message)" }
   if ($s.Hlae) { try { Install-V3 $s $cfg } catch { Log "WARNING V3 not installed: $($_.Exception.Message)" } }
   # Watch (H > Demos, launcher) runs it before playdemo: V3 sets fps_max, which the game refuses inside a demo
   [IO.File]::WriteAllText((Join-Path $cfg "fd_watch.cfg"), $(if ($s.Hlae) { "exec v3`r`n" } else { "// not through HLAE: nothing before the demo`r`n" }))
@@ -1082,10 +1159,50 @@ function Fetch-Previews($s) {
 
 # ---------------- plugins ----------------
 
-function Load-Manifest {
-  if (-not (Test-Path $ManifestFile)) { return ,@() }
-  $j = Get-Content $ManifestFile -Raw | ConvertFrom-Json   # PS 5.1: the whole array as one object
-  ,@($j)
+# A pathless legacy list cannot prove ownership (including which CS2 copy it
+# came from). Keep it for manual recovery; never guess with recursive deletion.
+function Owned-PluginPath([string]$csgo, [string]$rel) {
+  if ($rel -notmatch '\A(?:addons|panorama)(?:[\\/][^\\/:*?"<>|\x00]+)+\z') { throw 'invalid plugin receipt entry' }
+  $root = [IO.Path]::GetFullPath($csgo).TrimEnd('\','/')
+  $p = $root
+  foreach ($part in ($rel -split '[\\/]')) {
+    if ($part -in '.', '..' -or $part.TrimEnd(' ','.') -cne $part) { throw 'invalid plugin receipt component' }
+    $p = Join-Path $p $part
+    $i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if ($i -and ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "plugin path is redirected: $p" }
+  }
+  $p
+}
+function Load-Manifest([string]$csgo, [switch]$VerifyFiles) {
+  if (-not (Test-Path -LiteralPath $ManifestFile)) { return }
+  $m = Get-Content -LiteralPath $ManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($m.Schema -ne 1 -or $m.Game -isnot [string] -or $m.Game -ne [IO.Path]::GetFullPath($csgo) -or
+      $m.Files -isnot [array] -or $m.ManagedMount -isnot [bool]) {
+    throw 'plugin receipt missing a trusted installation path or belongs to another CS2 folder; nothing was removed'
+  }
+  if ($VerifyFiles) {
+    foreach ($rel in $m.Files) {
+      if ($rel -isnot [string]) { throw 'invalid plugin receipt entry' }
+      $p = Owned-PluginPath $csgo $rel
+      if (Test-Path -LiteralPath $p -PathType Container) { throw "plugin file became a directory: $p" }
+    }
+  }
+  $m
+}
+function Save-PluginManifest {
+  Write-Whole $ManifestFile (ConvertTo-Json -Depth 3 @{
+    Schema=1; Game=[IO.Path]::GetFullPath($script:csgo); Files=@($script:put.ToArray()); ManagedMount=$script:managedMount
+  })
+}
+function Assert-FreePluginSlot([string]$csgo) {
+  $gi = Join-Path $csgo 'gameinfo.gi'
+  if ((Patched $gi) -or (Get-Content -LiteralPath $gi -Raw) -match 'csgo/fd_addons/' -or (Test-Path -LiteralPath (Join-Path $csgo 'addons\metamod.vdf')) -or
+      (Test-Path -LiteralPath (Join-Path $csgo 'addons\metamod_x64.vdf'))) {
+    throw 'existing Metamod mount has no FakeDemo ownership receipt; keep it or select another CS2 installation'
+  }
+  foreach ($d in $OwnTrees) {
+    if (Test-Path -LiteralPath (Join-Path $csgo $d)) { throw "$d is not confirmed as FakeDemo's; no files were changed" }
+  }
 }
 
 function Patched($gi) { (Get-Content $gi -Raw) -match "csgo/addons/metamod" }
@@ -1170,26 +1287,41 @@ function Dep-Newest($d) {
 }
 
 # writes a file into the game and remembers it in the manifest
+function Reserve-PluginFiles([string[]]$paths) {
+  $pending = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($rel in $paths) {
+    $p = Owned-PluginPath $script:csgo $rel
+    if ($rel -notin $script:put -and $rel -notin $pending) {
+      if (Test-Path -LiteralPath $p) { throw "will not replace an existing file: $p" }
+      $pending.Add($rel)
+    }
+  }
+  if ($pending.Count) {
+    foreach ($rel in $pending) { $null = $script:put.Add($rel) }
+    Save-PluginManifest
+  }
+}
 function Put([string]$rel, [scriptblock]$write) {
-  $p = Join-Path $script:csgo $rel
+  if ($rel -notin $script:put) { Reserve-PluginFiles @($rel) }
+  $p = Owned-PluginPath $script:csgo $rel
   New-Item -ItemType Directory -Force (Split-Path $p) | Out-Null
   & $write $p
-  $script:put.Add($rel) | Out-Null
 }
 
-function Plugins-On($s) {
+function Plugins-On($s, $Account) {
   Need-Closed
-  $script:csgo = Csgo $s
-  $gi = Join-Path $script:csgo "gameinfo.gi"
-  # ours from an earlier run, or the whole old fakedemo 0.5 install: out first
-  if ((Load-Manifest).Count -or (Test-Path (Join-Path $script:csgo "addons\counterstrikesharp\plugins\FakeMimic"))) { Plugins-Off $s }
-  # a Metamod / CounterStrikeSharp we did not install: keep our hands off it
-  foreach ($d in $OwnTrees) {
-    if (Test-Path (Join-Path $script:csgo $d)) { throw "$d already exists in CS2 and was not installed by FakeDemo: run 'off' (removes old fakedemo installs) or remove it yourself" }
-  }
+  $script:csgo = [IO.Path]::GetFullPath((Csgo $s))
+  $gi = Join-Path $script:csgo 'gameinfo.gi'
+  if (Test-Path -LiteralPath $ManifestFile) { Plugins-Off $s }
+  Assert-FreePluginSlot $script:csgo
+  if (-not $Account) { $Account = Pick-Account $s }
+
   $deps = Get-Content (Join-Path $Here "deps.json") -Raw | ConvertFrom-Json
   $script:deps = $deps
   $script:put = New-Object Collections.ArrayList
+  $script:managedMount = $false
+  $null = New-Item -ItemType Directory -Force $Data
+  Save-PluginManifest
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   try {
     # Metamod, CounterStrikeSharp, CS2-Bot-Controller (+ its CSS API), in that order
@@ -1201,7 +1333,10 @@ function Plugins-On($s) {
       if ($path) { Log "$($d.name): $(Split-Path $path -Leaf) (newest from its author)" } else { $path = Dep-Zip $d $deps.repo }
       $zip = [IO.Compression.ZipFile]::OpenRead($path)
       try {
-        foreach ($e in $zip.Entries | Where-Object { $_.Name }) {
+        $entries = @($zip.Entries | Where-Object { $_.Name })
+        # Journal one archive's intended files before touching any of them.
+        Reserve-PluginFiles @($entries | ForEach-Object { $_.FullName -replace '/', '\' })
+        foreach ($e in $entries) {
           Put ($e.FullName -replace '/', '\') { param($p) [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $p, $true) }
         }
       } finally { $zip.Dispose() }
@@ -1225,7 +1360,7 @@ function Plugins-On($s) {
       Put ("panorama\" + $f.FullName.Substring((Join-Path $Here "game\panorama").Length + 1)) { param($p) Copy-Item $f.FullName $p }
     }
     # admin rights for the local player (css_* commands)
-    $sid = (Pick-Account $s).SteamId64
+    $sid = $Account.SteamId64
     Put "$css\configs\admins.json" { param($p) Set-Content $p "{ `"fakedemo_owner`": { `"identity`": `"$sid`", `"flags`": [`"@css/root`"] } }" -Encoding ASCII }
     # skins give items their own ids, which CounterStrikeSharp refuses under "FollowCS2ServerGuidelines" (Valve's
     # rules for public servers; this one is the local -insecure server of the session, removed after it)
@@ -1234,14 +1369,16 @@ function Plugins-On($s) {
       $text = if (Test-Path $p) { Get-Content $p -Raw } else { Get-Content $example -Raw }
       Set-Content $p ($text -replace '"FollowCS2ServerGuidelines"\s*:\s*true', '"FollowCS2ServerGuidelines": false') -Encoding ASCII }
   } finally {
-    ConvertTo-Json -InputObject @($script:put) | Set-Content $ManifestFile -Encoding UTF8
+    Save-PluginManifest
   }
   # gameinfo.gi: Metamod's search path must be the first Game entry
   if (-not (Patched $gi)) {
     New-Item -ItemType Directory -Force (Join-Path $Data "backup") | Out-Null
     Copy-Item $gi (Join-Path $Data "backup\gameinfo.gi.orig") -Force
     $text = (Get-Content $gi -Raw) -replace "(Game_LowViolence[^\r\n]*\r?\n)", "`$1$MetamodLine`r`n"
-    [IO.File]::WriteAllText($gi, $text)
+    $script:managedMount = $true
+    Save-PluginManifest
+    Write-Whole $gi $text
   }
   if (-not (Patched $gi)) { Plugins-Off $s; throw "could not edit gameinfo.gi, plugins taken out again" }
   Log "plugins ON ($($script:put.Count) files)"
@@ -1251,90 +1388,64 @@ function Plugins-On($s) {
 # A Workshop add-on with weapons, models or sounds is loaded through the game's add-on system:
 # "map_workshop <mod id> <map>" mounts the mod as an addon above the game's pak01 (its weapons.vdata and models
 # win) and loads the map from the game. Load-Workshop types it in once the console answers.
-# Mounting the VPK as a search path in gameinfo.gi did not work: a loose folder comes after every VPK, the VPK
-# itself was refused. Unmount-Mods still takes out what that way left in gameinfo.gi and csgod_addons.
-$ModsDir = "fd_addons"
-
+$ModsDir = 'fd_addons'
 function Mod-Ids($s) { @(([string]$s.Mods) -split '[,;\s]+' | Where-Object { $_ -match '^\d+$' } | Select-Object -Unique) }
 
-function Unmount-Mods($s, [string]$gi) {
-  $text = Get-Content $gi -Raw
-  $clean = $text -replace "[ \t]*Game[ \t]+csgo/$ModsDir/[^\r\n]*\r?\n", ""
-  if ($clean -ne $text) { [IO.File]::WriteAllText($gi, $clean) }
-  # the junctions only (Directory.Delete without recursing removes the link, not the unpacked mod behind it;
-  # Remove-Item -Recurse would go into it), then the emptied folder
-  $dir = Join-Path (Csgo $s) $ModsDir
-  if (-not (Test-Path $dir)) { return }
-  foreach ($d in Get-ChildItem $dir -Force) {
-    if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($d.FullName) }
+function Remove-Plugins([string]$csgo, $manifest) {
+  $dirs = @{}
+  foreach ($rel in $manifest.Files) {
+    $p = Owned-PluginPath $csgo $rel
+    if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force }
+    $d = Split-Path -Parent $p
+    while ($d.Length -gt $csgo.Length) { $dirs[$d] = 1; $d = Split-Path -Parent $d }
   }
-  if (-not (Get-ChildItem $dir -Force)) { Remove-Item $dir -Force }
-}
-
-# what Plugins-On put in (the manifest) or an old 0.5 install; safe to run again after a failure
-function Remove-Plugins([string]$csgo) {
-  $files = Load-Manifest
-  if ($files.Count) {
-    $dirs = @{}
-    foreach ($rel in $files) {
-      $p = Join-Path $csgo $rel
-      if (Test-Path $p) { Remove-Item $p -Force }
-      $d = Split-Path $p
-      while ($d.Length -gt $csgo.Length) { $dirs[$d] = 1; $d = Split-Path $d }
+  # CSS writes its own runtime logs. Keep their contents outside the game, then
+  # remove the now-empty logs folder. Unknown leftovers are never deleted.
+  $probe = Owned-PluginPath $csgo 'addons\counterstrikesharp\logs\.fakedemo-log-probe'
+  $logDir = Split-Path -Parent $probe
+  if (Test-Path -LiteralPath $logDir -PathType Container) {
+    $logs = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -Force | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    if ($logs.Count) {
+      $dest = Join-Path $Data 'logs'
+      $null = New-Item -ItemType Directory -Force $dest
+      $tag = 'fd-session-' + [guid]::NewGuid().ToString('N')
+      foreach ($log in $logs) { Move-Item -LiteralPath $log.FullName -Destination (Join-Path $dest "$tag-$($log.Name)") }
+      Get-ChildItem -LiteralPath $dest -Filter 'fd-session-*.log' -File | Where-Object {
+        $_.Name -match '^fd-session-[0-9a-f]{32}-' -and $_.LastWriteTime -lt (Get-Date).AddDays(-14)
+      } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     }
-    # these trees are ours as a whole (on refuses to install over foreign ones); CSS also writes
-    # logs and plugin configs into them that are not in the manifest
-    foreach ($d in $OwnTrees) { $p = Join-Path $csgo $d; if (Test-Path $p) { Remove-Item $p -Recurse -Force } }
-    # menu builds left by layout development (tools\build_hud.ps1 -Name fm_menuN -Live)
-    Get-ChildItem (Join-Path $csgo "panorama") -Recurse -Include "fm_menu*.vxml_c", "fm_menu*.vcss_c" -ErrorAction SilentlyContinue | Remove-Item -Force
-    # other folders we created (panorama\...) only if nothing else is in them, deepest first
-    foreach ($d in $dirs.Keys | Sort-Object Length -Descending) {
-      if ((Test-Path $d) -and -not (Get-ChildItem $d -Force)) { Remove-Item $d -Force }
-    }
-    Remove-Item $ManifestFile
-  } else {
-    # install from fakedemo 0.5 or older (plugins_on.ps1): save its data, then remove what it put there
-    foreach ($pl in "FakeMimic", "FakeDirector") {
-      $old = Join-Path $csgo "addons\counterstrikesharp\plugins\$pl\data"
-      if (Test-Path $old) { Import-OldData $old $pl }
-    }
-    foreach ($d in $LegacyPaths) { $p = Join-Path $csgo $d; if (Test-Path $p) { Remove-Item $p -Recurse -Force } }
+    $dirs[$logDir] = 1
   }
-  $addons = Join-Path $csgo "addons"
-  if ((Test-Path $addons) -and -not (Get-ChildItem $addons -Force)) { Remove-Item $addons }
+  foreach ($d in $dirs.Keys | Sort-Object Length -Descending) {
+    if ((Test-Path -LiteralPath $d -PathType Container) -and -not (Get-ChildItem -LiteralPath $d -Force)) {
+      Remove-Item -LiteralPath $d -Force
+    }
+  }
 }
-
 function Plugins-Off($s) {
   Need-Closed
-  $csgo = Csgo $s
-  $gi = Join-Path $csgo "gameinfo.gi"
-  # after cs2.exe is gone its .NET files (mscordaccore.dll) can stay open a while longer (crash dump,
-  # antivirus scan): Retry-Io waits, every step here is safe to run again. gameinfo.gi first: with its line
-  # gone the game does not load what may still be left
-  Retry-Io {
-    # only our line, so a gameinfo.gi updated by Steam in the meantime is kept
-    $text = Get-Content $gi -Raw
-    $clean = $text -replace "[ \t]*Game[ \t]+csgo/addons/metamod[^\r\n]*\r?\n", ""
-    if ($clean -ne $text) { [IO.File]::WriteAllText($gi, $clean) }
-    Unmount-Mods $s $gi
+  $csgo = [IO.Path]::GetFullPath((Csgo $s))
+  $gi = Join-Path $csgo 'gameinfo.gi'
+  $m = Load-Manifest $csgo -VerifyFiles
+  $null = Custom-CfgState $csgo  # validate both receipts before the first change
+  if ($m) {
+    if ($m.ManagedMount) {
+      Retry-Io {
+        $text = Get-Content -LiteralPath $gi -Raw
+        $clean = $text -replace '[ \t]*Game[ \t]+csgo/addons/metamod[ \t]*\r?\n', ''
+        if ($clean -cne $text) { Write-Whole $gi $clean }
+      }
+    } elseif (Patched $gi) { throw 'the mount is not owned by this FakeDemo receipt; it was not removed' }
+    Retry-Io { Remove-Plugins $csgo $m }
+    if (Patched $gi) { throw 'mount still present; manual inspection needed' }
+    Remove-Item -LiteralPath $ManifestFile -Force
+  } else {
+    Assert-FreePluginSlot $csgo
   }
-  # CounterStrikeSharp's logs go with its folder: a copy stays for a bug report (Make-Report), two weeks
-  $cssLogs = Join-Path $csgo "addons\counterstrikesharp\logs"
-  if (Test-Path $cssLogs) {
-    try {
-      $keep = Join-Path $Data "logs"; New-Item -ItemType Directory -Force $keep | Out-Null
-      Copy-Item "$cssLogs\*" $keep -Force
-      Get-ChildItem $keep -File | Where-Object LastWriteTime -lt (Get-Date).AddDays(-14) | Remove-Item -Force
-    } catch { Log "WARNING CounterStrikeSharp logs not kept: $($_.Exception.Message)" }
-  }
-  Retry-Io { Remove-Plugins $csgo }
-  # CS2 runs it on every map start in custom mode, and game_type stays 3 after a session without
-  # 'unfake': a normal game later turned fake mode on and saved the fake binds into the Steam profile.
-  # Play puts it back (Install-Cfg)
-  $custom = Join-Path $csgo "cfg\gamemode_custom_server.cfg"
-  if ((Test-Path $custom) -and (Select-String -Path $custom -Pattern 'exec fd_fake' -Quiet)) { Remove-Item $custom -Force }
-  if ((Patched $gi) -or (Test-Path (Join-Path $csgo "addons\metamod")) -or (Get-Content $gi -Raw) -match "csgo/$ModsDir/") { throw "cleanup incomplete, check $csgo" }
-  Log "plugins OFF, CS2 is clean"
+  Restore-CustomCfg $csgo
+  try { Assert-FreePluginSlot $csgo }
+  catch { throw "FakeDemo mount removed, but untracked files were kept: $($_.Exception.Message)" }
+  Log 'plugins OFF, CS2 is clean'
 }
 
 # old layout: FakeMimic data/<map>/<folder>/*.fmr + data/menu.txt, FakeDirector data/<map>/<folder>/takes.json
@@ -1483,13 +1594,13 @@ function Wait-Cs2Start {
 function Start-Overlay($s) {
   $exe = Join-Path $Here "overlay\FakeDemoOverlay.exe"
   if (-not (Test-Path $exe)) { Log "menu window not found ($exe): the menu stays in the game's HUD"; return }
-  Get-Process FakeDemoOverlay -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   # Inherit the same action catalogue and the actual session paths, including test overrides.
   $env:FAKEDEMO_KEYS = ConvertTo-Json -Compress -Depth 4 -InputObject @{
     File = $KeysFile; Cfg = (Join-Path (Csgo $s) "cfg"); Actions = $KeyActions
   }
-  try { Start-Process $exe } finally { Remove-Item Env:FAKEDEMO_KEYS }
+  try { $proc = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru } finally { Remove-Item Env:FAKEDEMO_KEYS }
   Log "menu window started"
+  $proc
 }
 
 # ---------------- HLAE ----------------
@@ -1632,43 +1743,48 @@ function Check-Cs2Build($s) {
   }
 }
 
+function Wait-ForGameExit {
+  while (Cs2-Running) {
+    Wait-Process cs2 -ErrorAction SilentlyContinue
+    if (Cs2-Running) { Start-Sleep -Seconds 1 }
+  }
+}
 function Play($s) {
   Need-Closed
-  # Update HLAE before putting plugins in CS2: the installer can wait for UAC.
+  $csgo = Csgo $s
+  $null = Custom-CfgState $csgo
+  if (Test-Path -LiteralPath $ManifestFile) { Plugins-Off $s }
+  Assert-FreePluginSlot $csgo
+  # Capture the actual local profile once; Steam's active user can change during Play.
+  try { $account = Pick-Account $s } catch { if ($s.Plugins -or $s.SteamAccount) { throw }; $account = $null }
   $hlae = if ($s.Hlae) { Find-HlaeForLaunch $s }
-  $workshop = ($s.MapKind -eq "workshop" -and $s.MapId) -or @(Mod-Ids $s).Count
-  # Steam may still be syncing the profile files of the last game
-  Retry-Io { Restore-OwnKeys $s }   # before Build-Unfake reads them: a clean profile refreshes the clean copy
-  Retry-Io { Install-Cfg $s }
-  if ($s.Plugins) {
-    Check-Cs2Build $s
-    # stopped half way (no CS2 profile, a download failed): what went in comes out, the game is not started
-    # Only when something of ours went in (the manifest): without one Plugins-Off removes the old 0.5 install
-    # paths, and that would take a Metamod that is not ours (the reason Plugins-On refused)
-    try { Plugins-On $s } catch {
-      $e = $_
-      if ((Load-Manifest).Count) { try { Plugins-Off $s } catch { Log "WARNING plugins not taken out: $($_.Exception.Message)" } }
-      throw $e
-    }
-  } elseif ((Load-Manifest).Count) { Plugins-Off $s }
-  # a workshop map or a mod: typed in over netcon once the game is up
-  if (-not $s.Plugins) {
-    Start-Cs2 $s (Launch-Args $s) $hlae
-    if ($workshop) { Wait-Cs2Start; Load-WorkshopMap $s }
-    Log "started without plugins"; return
-  }
+  $workshop = ($s.MapKind -eq 'workshop' -and $s.MapId) -or @(Mod-Ids $s).Count
+  $failure = $null
+  $overlayProcess = $null
+  $launchAttempted = $false
   try {
+    if ($account) { Retry-Io { Restore-OwnKeys $s -Account $account } }
+    Retry-Io { Install-Cfg $s -Account $account }
+    if ($s.Plugins) { Check-Cs2Build $s; Plugins-On $s -Account $account }
+    $launchAttempted = $true
     Start-Cs2 $s (Launch-Args $s) $hlae
     Wait-Cs2Start
-    Log "CS2 is running. Plugins come out when it closes - keep this running"
-    Start-Overlay $s
+    if ($s.Plugins) {
+      Log 'CS2 is running. Plugins come out when it closes - keep this running'
+      try { $overlayProcess = Start-Overlay $s }
+      catch { Log "WARNING overlay failed; game HUD remains available: $($_.Exception.Message)" }
+    } else { Log 'started without plugins' }
     if ($workshop) { Load-WorkshopMap $s }
-    Wait-Process cs2 -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 3   # let cs2 release its files
-  } finally {
-    Get-Process FakeDemoOverlay -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    try { Plugins-Off $s } finally { Retry-Io { Restore-OwnKeys $s -AfterSession } }
+  } catch { $failure = $_ }
+  finally {
+    try {
+      if (Cs2-Running) { Wait-ForGameExit; Start-Sleep -Seconds 3 }
+      if ($overlayProcess -is [Diagnostics.Process] -and -not $overlayProcess.HasExited) { Stop-Process -InputObject $overlayProcess -ErrorAction SilentlyContinue }
+      try { Plugins-Off $s }
+      finally { if ($account -and $launchAttempted) { Retry-Io { Restore-OwnKeys $s -AfterSession -Account $account } } }
+    } catch { if (-not $failure) { $failure = $_ } else { Log "WARNING cleanup also failed: $($_.Exception.Message)" } }
   }
+  if ($failure) { throw $failure }
 }
 
 # ---------------- status / update ----------------
@@ -1676,14 +1792,22 @@ function Play($s) {
 function Status($s) {
   $csgo = Csgo $s
   $gi = Join-Path $csgo "gameinfo.gi"
-  $files = Load-Manifest
+  if (-not (Test-Path -LiteralPath $gi -PathType Leaf)) { throw 'CS2 gameinfo.gi not found' }
+  $m = $null
+  $warning = try {
+    $m = Load-Manifest $csgo
+    $null = Custom-CfgState $csgo
+    if (-not $m) { Assert-FreePluginSlot $csgo }
+  } catch { $_.Exception.Message }
   $cfg = Join-Path $csgo "cfg\fd.cfg"
   $cfgVer = if (Test-Path $cfg) { if ((Get-Content $cfg -Raw) -match 'FAKE DEMO ([\d.]+)') { $Matches[1] } else { "old" } } else { "" }
   [pscustomobject]@{
     Version       = $Version
     Cs2Path       = $s.Cs2Path
     Cs2Running    = Cs2-Running
-    PluginsOn     = (Patched $gi) -or [bool]$files.Count -or (Test-Path (Join-Path $csgo "addons\metamod"))
+    PluginsOn     = (Patched $gi) -or [bool]$m -or [bool]$warning
+    CleanupWarning = [string]$warning
+    CleanupAvailable = -not $warning -and ([bool]$m -or (Test-Path -LiteralPath (Join-Path $Data "custom-cfg-lease.json")))
     GameinfoPatched = Patched $gi
     CfgVersion    = $cfgVer
     Data          = $Data
@@ -1896,9 +2020,17 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (-not $exe) { throw "HLAE not found" }
         Update-Hlae $exe
       }
-      "on"        { Install-Cfg $s; Plugins-On $s; Log "plugins stay ON: start CS2 only with -insecure, run 'off' before normal play" }
+      "on"        {
+        Need-Closed
+        if (Test-Path -LiteralPath $ManifestFile) { Plugins-Off $s }
+        Assert-FreePluginSlot (Csgo $s)
+        $account = Pick-Account $s
+        try { Install-Cfg $s -Account $account; Plugins-On $s -Account $account }
+        catch { $failure = $_; try { Plugins-Off $s } catch { Log "WARNING cleanup failed: $($_.Exception.Message)" }; throw $failure }
+        Log "plugins stay ON: start CS2 only with -insecure, run 'off' before normal play"
+      }
       "off"       { Plugins-Off $s }
-      "cfg"       { Install-Cfg $s }
+      "cfg"       { Need-Closed; $a = if ($s.SteamAccount) { Pick-Account $s }; Install-Cfg $s -Account $a }
       "status"    { Status $s | Format-List }
       "update"    { Update }
       "previews"  { Fetch-Previews $s }
@@ -1911,7 +2043,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         try { $r = Latest-Release } catch { Set-Content $err (Check-Error $_.Exception) -Encoding UTF8; throw }
         $r | ConvertTo-Json | Set-Content (Join-Path $Data "latest.json") -Encoding UTF8
       }
-      "uninstall" { Plugins-Off $s; foreach ($f in $CfgFiles) { $p = Join-Path (Csgo $s) "cfg\$f"; if (Test-Path $p) { Remove-Item $p } }; Log "FakeDemo removed from CS2 (your data stays in $Data)" }
+      "uninstall" { Plugins-Off $s; foreach ($f in ($CfgFiles | Where-Object { $_ -ne "gamemode_custom_server.cfg" })) { $p = Join-Path (Csgo $s) "cfg\$f"; if (Test-Path $p) { Remove-Item $p } }; Log "FakeDemo removed from CS2 (your data stays in $Data)" }
       "migrate"   {
         if (-not $From) { throw "usage: fakedemo.ps1 migrate -From <old fakedemo folder>" }
         foreach ($p in @(@{ d = "recordings"; n = "FakeMimic" }, @{ d = "director"; n = "FakeDirector" })) {

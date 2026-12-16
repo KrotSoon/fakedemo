@@ -1631,7 +1631,8 @@ function Read-Check {
 function Refresh {
   $dot = El "Dot"; $txt = El "StatusText"; $play = El "BtnPlay"; $off = El "BtnOff"
   try { $st = Status $script:s } catch {
-    $dot.Fill = "#FF6A55"; $txt.Text = "CS2 не найдена: укажи папку в настройках"
+    $dot.Fill = "#FF6A55"; $txt.Text = "Статус CS2 недоступен: $($_.Exception.Message)"
+    $off.Visibility = "Collapsed"
     $play.IsEnabled = $false; return
   }
   $playing = Playing
@@ -1645,14 +1646,17 @@ function Refresh {
       $win.WindowState = "Minimized"
     }
   }
-  $play.IsEnabled = -not $playing -and -not $st.Cs2Running
+  $play.IsEnabled = -not $playing -and -not $st.Cs2Running -and -not $st.CleanupWarning
   (El "PlayText").Text = if ($playing) { "Идёт сессия" } elseif ($st.Cs2Running) { "CS2 уже запущена" } else { "Играть" }
-  $off.Visibility = $(if ($st.PluginsOn -and -not $playing -and -not $st.Cs2Running) { "Visible" } else { "Collapsed" })
+  $off.Visibility = $(if ($st.CleanupAvailable -and -not $playing -and -not $st.Cs2Running) { "Visible" } else { "Collapsed" })
   $card = El "StatusCard"
   $card.Background = $(if ($st.PluginsOn -and -not $playing) { "#22FF6A55" } else { "#0DFFFFFF" })
   if ($playing) {
     $dot.Fill = $gold
     $txt.Text = if ($st.Cs2Running) { "Плагины снимутся сами, когда ты закроешь CS2" } else { "Готовлю и запускаю CS2…" }
+  } elseif ($st.CleanupWarning) {
+    $dot.Fill = "#FF6A55"
+    $txt.Text = "Проверь установку: $($st.CleanupWarning)"
   } elseif ($st.PluginsOn) {
     $dot.Fill = "#FF6A55"
     $txt.Text = if ($st.Cs2Running) { "Плагины в игре. Только -insecure, без матчмейкинга" } else { "Плагины остались в игре. Не запускай CS2 из Steam" }
@@ -1878,7 +1882,7 @@ $win.Add_PreviewKeyDown({
     return
   }
   if ($e.Key -eq "Escape") { if ((Screen) -ne "main") { Show-Screen "main" } else { $win.Close() }; $e.Handled = $true }
-  elseif ($e.Key -eq "Enter" -and (El "Main").Visibility -eq "Visible") { Start-Play; $e.Handled = $true }
+  elseif ($e.Key -eq "Enter" -and (El "Main").Visibility -eq "Visible" -and (El "BtnPlay").IsEnabled) { Start-Play; $e.Handled = $true }
 })
 
 $win.Add_Loaded({
