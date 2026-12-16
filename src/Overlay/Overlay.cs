@@ -590,7 +590,10 @@ class OverlayForm : Form
         }
         else if (msg == "configs" && _open)
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FakeDemo", "configs");
+            var profile = Environment.GetEnvironmentVariable("FAKEDEMO_DATA");
+            var dir = Path.Combine(string.IsNullOrEmpty(profile)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FakeDemo")
+                : Path.GetFullPath(profile), "configs");
             if (Directory.Exists(dir)) System.Diagnostics.Process.Start("explorer.exe", "\"" + dir + "\"");
         }
         else if (Regex.IsMatch(msg, @"^notify [012]$"))

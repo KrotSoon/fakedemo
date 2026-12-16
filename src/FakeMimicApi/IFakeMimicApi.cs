@@ -9,8 +9,17 @@ namespace FakeMimicApi;
 /// installing a new version never touches recordings, takes or menu settings.
 public static class FakeDemoPaths
 {
-    public static string Root { get; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FakeDemo");
+    public static string Root { get; } = ResolveRoot();
+
+    static string ResolveRoot()
+    {
+        var option = Environment.GetCommandLineArgs().LastOrDefault(a => a.StartsWith("-fakedemo-profile=", StringComparison.Ordinal));
+        if (option == null) return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FakeDemo");
+        var root = Uri.UnescapeDataString(option["-fakedemo-profile=".Length..]);
+        if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+            throw new InvalidOperationException("The selected FakeDemo profile is not an existing absolute folder.");
+        return Path.GetFullPath(root);
+    }
 
     /// recordings/<map>/<folder>/<name>.fmr (+ .fme edits)
     public static string Recordings => Path.Combine(Root, "recordings");

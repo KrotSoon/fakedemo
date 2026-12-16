@@ -24,7 +24,7 @@ param(
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Version = (Get-Content (Join-Path $Here "VERSION") -Raw).Trim()
-# FAKEDEMO_DATA: another data folder (tests); the plugins always use Documents\FakeDemo
+# FAKEDEMO_DATA: alternate profile, also passed explicitly to CS2 because Steam does not forward the launch environment.
 $Data = if ($env:FAKEDEMO_DATA) { $env:FAKEDEMO_DATA } else { Join-Path ([Environment]::GetFolderPath("MyDocuments")) "FakeDemo" }
 $SettingsFile = Join-Path $Data "settings.json"
 $ManifestFile = Join-Path $Data "installed.json"
@@ -734,7 +734,8 @@ function Set-CustomCfg([string]$csgo, [string]$text) {
         (Get-FileHash -LiteralPath $f).Hash -eq $digest) { return }
     Restore-CustomCfg $csgo
   }
-  $before = if (Test-Path -LiteralPath $f) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) }
+  $before = $null
+  if (Test-Path -LiteralPath $f) { $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) }
   $null = New-Item -ItemType Directory -Force $Data
   Write-Whole (Join-Path $Data 'custom-cfg-lease.json') (ConvertTo-Json @{Schema=1; Game=[IO.Path]::GetFullPath($csgo); Before=$before; Installed=$digest})
   Write-Whole $f $text
@@ -1399,22 +1400,46 @@ function Remove-Plugins([string]$csgo, $manifest) {
     $d = Split-Path -Parent $p
     while ($d.Length -gt $csgo.Length) { $dirs[$d] = 1; $d = Split-Path -Parent $d }
   }
-  # CSS writes its own runtime logs. Keep their contents outside the game, then
-  # remove the now-empty logs folder. Unknown leftovers are never deleted.
-  $probe = Owned-PluginPath $csgo 'addons\counterstrikesharp\logs\.fakedemo-log-probe'
-  $logDir = Split-Path -Parent $probe
-  if (Test-Path -LiteralPath $logDir -PathType Container) {
-    $logs = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -Force | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
-    if ($logs.Count) {
+  # These names are produced at runtime by the installed CSS/BotController, not by ZIP extraction.
+  # Preserve diagnostics and the CSS updater's marker; unknown files and junctions are never swept.
+  $runtime = @(
+    @{ Relative='addons\counterstrikesharp\logs\.fd-probe'; Match='^(?:[^\\/]+\.log|log-(?:all|cssharp|FakeMimic|FakeDirector|FakeWallhack)\d{8}\.txt)$' }
+    @{ Relative='addons\BotController\logs\.fd-probe'; Match='^BotController_\d{4}-\d{2}-\d{2}\.log$' }
+    @{ Relative='addons\counterstrikesharp\gamedata\.fd-probe'; Match='^gamedata\.etag$' }
+  )
+  $tag = 'fd-session-' + [guid]::NewGuid().ToString('N')
+  foreach ($spec in $runtime) {
+    $logDir = Split-Path -Parent (Owned-PluginPath $csgo $spec.Relative)
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) { continue }
+    foreach ($file in Get-ChildItem -LiteralPath $logDir -File -Force) {
+      if ($file.Name -notmatch $spec.Match -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
       $dest = Join-Path $Data 'logs'
       $null = New-Item -ItemType Directory -Force $dest
-      $tag = 'fd-session-' + [guid]::NewGuid().ToString('N')
-      foreach ($log in $logs) { Move-Item -LiteralPath $log.FullName -Destination (Join-Path $dest "$tag-$($log.Name)") }
-      Get-ChildItem -LiteralPath $dest -Filter 'fd-session-*.log' -File | Where-Object {
-        $_.Name -match '^fd-session-[0-9a-f]{32}-' -and $_.LastWriteTime -lt (Get-Date).AddDays(-14)
-      } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+      Move-Item -LiteralPath $file.FullName -Destination (Join-Path $dest "$tag-$($file.Name)")
     }
     $dirs[$logDir] = 1
+  }
+  # The plugins may create empty subdirectories not present in the archives.
+  $ownedRoots = @('addons\metamod\.fd-probe','addons\counterstrikesharp\.fd-probe','addons\BotController\.fd-probe')
+  foreach ($rel in $ownedRoots) {
+    $dir = Split-Path -Parent (Owned-PluginPath $csgo $rel)
+    if (Test-Path -LiteralPath $dir -PathType Container) {
+      $pending = New-Object 'System.Collections.Generic.Stack[string]'
+      $pending.Push($dir)
+      while ($pending.Count) {
+        $current = $pending.Pop()
+        $dirs[$current] = 1
+        foreach ($child in Get-ChildItem -LiteralPath $current -Directory -Force) {
+          if (-not ($child.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $pending.Push($child.FullName) }
+        }
+      }
+    }
+  }
+  $archive = Join-Path $Data 'logs'
+  if (Test-Path -LiteralPath $archive) {
+    Get-ChildItem -LiteralPath $archive -Filter 'fd-session-*.log' -File | Where-Object {
+      $_.Name -match '^fd-session-[0-9a-f]{32}-' -and $_.LastWriteTime -lt (Get-Date).AddDays(-14)
+    } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
   }
   foreach ($d in $dirs.Keys | Sort-Object Length -Descending) {
     if ((Test-Path -LiteralPath $d -PathType Container) -and -not (Get-ChildItem -LiteralPath $d -Force)) {
@@ -1711,6 +1736,7 @@ function Find-HlaeForLaunch($s) {
 
 function Start-Cs2($s, [string[]]$a, [string]$hlae) {
   if ($a -notcontains "-insecure") { $a = @("-insecure") + $a }   # the launcher's Watch too
+  if ($env:FAKEDEMO_DATA) { $a += "-fakedemo-profile=$([Uri]::EscapeDataString([IO.Path]::GetFullPath($Data)))" }
   if (-not $s.Hlae) {
     Log "starting CS2: $($a -join ' ')"
     Start-Process (Join-Path (Steam-Path) "steam.exe") -ArgumentList (@("-applaunch", "730") + $a)

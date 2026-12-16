@@ -86,6 +86,13 @@ function Start-Cs2($s,[string[]]$a,[string]$hlae) {
     $dir=Join-Path $csgo 'addons/counterstrikesharp/logs'
     $null=New-Item -ItemType Directory -Force $dir
     SetText (Join-Path $dir 'css-test.log') 'diagnostic fixture'
+    if ($script:scenario -eq 'runtime-files') {
+      SetText (Join-Path $dir 'log-FakeMimic20261217.txt') 'CSS actual filename'
+      $null = New-Item -ItemType Directory -Force (Join-Path $csgo 'addons\BotController\logs')
+      SetText (Join-Path $csgo 'addons\BotController\logs\BotController_2026-12-17.log') 'BC actual filename'
+      SetText (Join-Path $csgo 'addons\counterstrikesharp\gamedata\gamedata.etag') 'CSS updater marker'
+      $null = New-Item -ItemType Directory -Force (Join-Path $csgo 'addons\metamod\empty\runtime')
+    }
   }
   $script:running=$true
   SetText $script:accounts[0].Keys '"j" "fm_menu"'
@@ -184,6 +191,17 @@ $s=Game 'config-only';$s.Plugins=$false;$script:scenario='normal'
 Play $s
 AssertRestored $s 'config-only'
 $result.configOnlyRestores=$true
+
+UseProfile 'runtime-files'
+InitAccounts 'runtime-files'
+$s=Game 'runtime-files';$script:scenario='runtime-files'
+Remove-Item -LiteralPath (CustomPath $s) -Force
+Play $s
+Assert (-not (Test-Path -LiteralPath (CustomPath $s))) 'a CFG absent before Play must remain absent'
+Assert (-not (Test-Path -LiteralPath (Join-Path $Data 'custom-cfg-lease.json'))) 'absent CFG lease not cleared'
+Assert (-not (Test-Path -LiteralPath (Join-Path (Csgo $s) 'addons'))) 'runtime directories not removed'
+Assert (@(Get-ChildItem (Join-Path $Data 'logs') -File -Recurse).Count -eq 4) 'runtime diagnostics were not preserved'
+$result.absentCfgAndRuntimeFiles=$true
 UseProfile 'start-failure'
 InitAccounts 'start-failure'
 $s=Game 'start-failure';$script:scenario='fail-start'
