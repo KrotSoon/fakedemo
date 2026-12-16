@@ -241,7 +241,7 @@ public interface IFakeMimicApi
     const string Capability = "fakemimic:api";
 
     /// Bumped on every change of this contract; add-ons compare it with the one they were built with.
-    const int CurrentVersion = 11;
+    const int CurrentVersion = 12;
 
     // The first list remains usable by Panorama and digit binds, including after overlay loss.
     bool DesktopAvailable { get; }
@@ -262,6 +262,7 @@ public interface IFakeMimicApi
     event Action<string>? RecordingStopped;
     /// Fired when the player starts the bots (Bots play, fm_go); not for PlaySetup and not for a loop's next pass.
     event Action? BotsStarted;
+    event Action? BotsStopped;
     /// Fired just after the map was reset before a start (every pass of a loop too). The reset sends the
     /// player a round start, and the game then drops beams and glow outlines on its side although they
     /// still exist on the server: add-ons that draw such things make them again here.
@@ -276,6 +277,7 @@ public interface IFakeMimicApi
     void AddMainMenuItem(Func<string> text, Action<CCSPlayerController> pick);
     /// Same, the whole row read each time the menu opens (text, a Value badge such as a count or "on").
     void AddMainMenuItem(Func<ApiMenuItem> row);
+    void RemoveMainMenuItem(Func<ApiMenuItem> row);
 
     /// Shows a screen in FakeMimic's in-game menu: up to 8 rows, row 9 is always Close.
     void ShowMenu(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> items);

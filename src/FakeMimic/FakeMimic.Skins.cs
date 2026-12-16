@@ -265,7 +265,7 @@ public partial class FakeMimic
     }
 
     SkinSet _you = new();
-    readonly Dictionary<int, SkinSet> _botSkins = new();   // bot slot -> the set of the recording it plays
+    readonly Dictionary<uint, SkinSet> _botSkins = new();   // full engine handle, including serial
 
     static string YouPath => Path.Combine(FakeDemoPaths.Root, "skins_you.txt");
 
@@ -284,7 +284,7 @@ public partial class FakeMimic
         return e.Skins == "" ? "" : ", with your skins";
     }
 
-    SkinSet? SetOf(CCSPlayerController p) => !p.IsBot ? _you : _botSkins.TryGetValue(p.Slot, out var s) ? s : null;
+    SkinSet? SetOf(CCSPlayerController p) => !p.IsBot ? _you : _botSkins.TryGetValue(p.EntityHandle.Raw, out var s) ? s : null;
 
     static bool IsKnife(string designer) => designer.Contains("knife") || designer.Contains("bayonet");
 
@@ -301,10 +301,11 @@ public partial class FakeMimic
             // while a map loads many weapons are gone by the next update, and reading a freed one crashed the game
             var index = entity.Index;
             var designer = entity.DesignerName;
+            var handle = entity.EntityHandle.Raw;
             Server.NextWorldUpdate(() =>
             {
                 var weapon = Utilities.GetEntityFromIndex<CBasePlayerWeapon>((int)index);
-                if (weapon is not { IsValid: true } || weapon.DesignerName != designer) return;
+                if (weapon is not { IsValid: true } || weapon.DesignerName != designer || weapon.EntityHandle.Raw != handle) return;
                 if (weapon.OwnerEntity.Value?.As<CCSPlayerPawn>() is not { IsValid: true } pawn) return;
                 if (pawn.Controller.Value?.As<CCSPlayerController>() is { IsValid: true } p) DressWeapon(p, weapon);
             });
@@ -320,7 +321,7 @@ public partial class FakeMimic
     void DressWeapon(CCSPlayerController p, CBasePlayerWeapon weapon)
     {
         // a mod's weapon from Mod weapons keeps the mod's look (a knife skin would undo the defibrillator)
-        if (_modGiven.Remove(weapon.Index) || SetOf(p) is not { } set) return;
+        if (_modGiven.Remove(weapon.EntityHandle.Raw) || SetOf(p) is not { } set) return;
         if (IsKnife(weapon.DesignerName))
         {
             if (set.Knife == 0) return;
@@ -368,8 +369,8 @@ public partial class FakeMimic
     void ApplySkins(CCSPlayerController bot, RecordingEdits e)
     {
         if (!bot.IsValid) return;
-        if (string.IsNullOrEmpty(e.Skins)) { _botSkins.Remove(bot.Slot); return; }
-        var set = _botSkins[bot.Slot] = SkinSet.Parse(e.Skins);
+        if (string.IsNullOrEmpty(e.Skins)) { _botSkins.Remove(bot.EntityHandle.Raw); return; }
+        var set = _botSkins[bot.EntityHandle.Raw] = SkinSet.Parse(e.Skins);
         PutGloves(bot, set);
     }
 
@@ -641,7 +642,7 @@ public partial class FakeMimic
                     Selected = catalog.IndexOf(item), Choose = (pl, i) => SkinsMenu(pl, rec, catalog[i], modernBack) },
                 new("Skin folder", _ => { }) { Kind = ApiRowKind.Choice,
                     Options = folders, Selected = folders.IndexOf(_category),
-                    Choose = (pl, i) => { if (folders[i] != _category) SetFolder(folders[i]); SkinsMenu(pl, null, modernBack: modernBack); } },
+                    Choose = (pl, i) => { if (folders[i] != _category) SetFolder(folders[i], pl); SkinsMenu(pl, null, modernBack: modernBack); } },
             };
             var slot = WeaponSlot(item.Weapon);
             var current = slot == 3 ? effectiveKnife : carried.FirstOrDefault(w => WeaponSlot(w.Weapon) == slot);

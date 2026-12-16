@@ -60,7 +60,9 @@ public partial class FakeMimic
         public event Action<string>? RecordingStarted;
         public event Action<string>? RecordingStopped;
         public event Action? BotsStarted;
+        public event Action? BotsStopped;
         public void RaiseBotsStarted() => BotsStarted?.Invoke();
+        public void RaiseBotsStopped() => BotsStopped?.Invoke();
         public event Action? MapCleared;
         public void RaiseMapCleared() => MapCleared?.Invoke();
         public void RaiseRecording(string name, bool started) => (started ? RecordingStarted : RecordingStopped)?.Invoke(name);
@@ -81,6 +83,8 @@ public partial class FakeMimic
             if (TitleOf(row) is { } title) plugin._addonItems.RemoveAll(r => TitleOf(r) == title);
             plugin._addonItems.Add(row);
         }
+
+        public void RemoveMainMenuItem(Func<ApiMenuItem> row) => plugin._addonItems.Remove(row);
 
         public void ShowMenu(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> items) =>
             plugin.Show(player, new Menu(title, Rows(items)));
@@ -132,8 +136,15 @@ public partial class FakeMimic
             var dir = Path.Combine(plugin.MapRoot, folder);
             var file = Path.Combine(dir, recording + Ext);
             if (!File.Exists(file)) return null;
-            var edits = RecordingEdits.Load(Path.Combine(dir, recording + ".fme"));
-            var rec = Prepare(Recording.Load(file), edits);
+            RecordingEdits edits;
+            Recording rec;
+            try
+            {
+                edits = RecordingEdits.Load(Path.Combine(dir, recording + ".fme"));
+                rec = Prepare(Recording.Load(file), edits);
+            }
+            catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is FormatException)
+            { return null; } // an unusable movement should not crash a dependent module's screen
             if (rec.Ticks.Length == 0) return null;
             var frames = rec.Ticks.Select(t => (new System.Numerics.Vector3(t.Pre.OriginX, t.Pre.OriginY, t.Pre.OriginZ), t.Pre.Yaw)).ToList();
             return new ApiRoute(Points(rec), rec.Ticks[0].Pre.Yaw, rec.Team, edits.Model, frames, Math.Max(0, edits.OffsetTicks));

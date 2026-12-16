@@ -93,9 +93,6 @@ public class FakeWallhack : BasePlugin
     public override void Load(bool hotReload)
     {
         LoadSettings();
-        // a hot reload: the old instance's path beams stayed in the world (its Unload did not take them),
-        // so every beam goes (also another plugin's short-lived route preview: development only)
-        if (hotReload) Server.NextFrame(() => { foreach (var b in Utilities.FindAllEntitiesByDesignerName<CBeam>("beam")) b.Remove(); _beamsKey = ""; });
         // every 2 s: a hot reload of this plugin, or of FakeMimic alone, hooks into the new FakeMimic again
         AddTimer(2f, Hook, CounterStrikeSharp.API.Modules.Timers.TimerFlags.REPEAT);
         RegisterListener<Listeners.OnMapStart>(_ => { _glows.Clear(); _outlineWork.Clear(); _beams.Clear(); _drawn.Clear(); _beamsKey = ""; _auto = 0; });
@@ -133,24 +130,50 @@ public class FakeWallhack : BasePlugin
 
     // into FakeMimic's menu and events, once per FakeMimic instance (a hot reload of this plugin alone
     // does not call OnAllPluginsLoaded, so Load hooks too)
+    Func<ApiMenuItem>? _menuRow;
+    void BeginMovement(string _) => _auto++;
+    void EndMovement(string _) => _auto = Math.Max(0, _auto - 1);
+    void BeginTake(TakeInfo _) => _auto++;
+    void EndTake(TakeInfo _) => _auto = Math.Max(0, _auto - 1);
+
     void Hook()
     {
         var fm = FakeMimic.Get();
-        if (fm == null || ReferenceEquals(fm, _fm)) return;   // works without FakeMimic: J only
-        _fm = fm;
-        Logger.LogInformation("Wallhack screen added to the FakeMimic menu");
+        if (ReferenceEquals(fm, _fm)) return;
+        Unhook();
+        if (fm == null) return; // still works without FakeMimic (J)
         if (fm.Version != IFakeMimicApi.CurrentVersion)
+        {
             Logger.LogWarning("FakeMimic API {Have}, FakeWallhack was built for {Want}: install matching versions", fm.Version, IFakeMimicApi.CurrentVersion);
-        fm.AddMainMenuItem(() => new ApiMenuItem("Wallhack ›", Screen) { Bind = "fm_open wallhack", Value = Wanted ? "on" : "off", On = Wanted });
+            return;
+        }
+        _fm = fm;
+        _menuRow = () => new ApiMenuItem("Wallhack ›", Screen) { Bind = "fm_open wallhack", Value = Wanted ? "on" : "off", On = Wanted };
+        fm.AddMainMenuItem(_menuRow);
         fm.MapCleared += Redraw;
-        fm.RecordingStarted += _ => _auto++;
-        fm.RecordingStopped += _ => _auto = Math.Max(0, _auto - 1);
-        fm.TakeStarted += _ => _auto++;
-        fm.TakeStopped += _ => _auto = Math.Max(0, _auto - 1);
+        fm.RecordingStarted += BeginMovement;
+        fm.RecordingStopped += EndMovement;
+        fm.TakeStarted += BeginTake;
+        fm.TakeStopped += EndTake;
+    }
+
+    void Unhook()
+    {
+        if (_fm is not { } fm) return;
+        fm.MapCleared -= Redraw;
+        fm.RecordingStarted -= BeginMovement;
+        fm.RecordingStopped -= EndMovement;
+        fm.TakeStarted -= BeginTake;
+        fm.TakeStopped -= EndTake;
+        if (_menuRow != null) fm.RemoveMainMenuItem(_menuRow);
+        _menuRow = null;
+        _fm = null;
+        _auto = 0;
     }
 
     public override void Unload(bool hotReload)
     {
+        Unhook();
         foreach (var slot in _glows.Keys.ToList()) Remove(slot);
         ClearBeams();
     }

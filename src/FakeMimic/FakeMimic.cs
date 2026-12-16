@@ -192,6 +192,8 @@ class Replay
     public RecordingEdits Edits = new();   // timing, path transform, deaths (FakeMimic.Features.cs)
     public CCSPlayerController? Bot;
     public bool Running;      // StartReplay was called and the end was not reached yet
+    public bool WaitingToStart;
+    public int ResumeFailures, ResumeAfterTick;
     public int WrongWeapon;   // ticks the bot has held another weapon than the recording
     public List<(int Tick, string Item)> Buys = new();   // of the prepared recording
     public int NextBuy;
@@ -258,8 +260,16 @@ public partial class FakeMimic : BasePlugin
         RegisterListener<Listeners.OnTick>(() => { _perf.Begin(); try { OnTick(); } finally { _perf.End(); } });
         RegisterListener<Listeners.OnMapStart>(_ =>
         {
+            CancelAssignments(removeSpawn: false);
+            _category = "default";
+            _recPage = 0;
+            _undo = null;
             _loopGen++;
             _looping = _starting = false;
+            _loopRound = null;
+            _botSkins.Clear();
+            _modGiven.Clear();
+            _modOf.Clear();
             _recName = null; _recPlayer = null; _recBuys = null; (_overwrite, _parked) = (null, null);
             ++_takeGeneration; _take = null; _takeInfo = null; _takeCommandIssued = false;
             _replays.Clear(); _botsPreparingModels.Clear(); _menu = null; _hud = null;
@@ -278,6 +288,13 @@ public partial class FakeMimic : BasePlugin
         LoadCollidePrefs();
         LoadModels();
         InitSkins();
+        RegisterListener<Listeners.OnEntityDeleted>(entity =>
+        {
+            var handle = entity.EntityHandle.Raw;
+            _botSkins.Remove(handle);
+            _modGiven.Remove(handle);
+            _modOf.Remove(handle);
+        });
         PerfSpikes.Time("fm", "load: weapon selection", InitWeaponSelection);
         // JIT the cold replay path while the plugin loads, without touching any game entities.
         foreach (Delegate method in new Delegate[] { Play, Go, ClearMap, ClearPaths, KeepWeapon, Prepare,
@@ -378,6 +395,7 @@ public partial class FakeMimic : BasePlugin
             }
             PerfSpikes.Time("fm", "bot weapon check", () => KeepWeapon(r, slot));
         }
+        if (_loopRound != null) CheckLoopEnd();
     }
 
     // a given weapon reaches the inventory a tick later; the recorded switch must find it there
@@ -822,16 +840,48 @@ public partial class FakeMimic : BasePlugin
     // took the first new bot (the second movement then did not load on it)
     readonly Queue<Action> _assignQueue = new();
     bool _assigning;
+    int _assignGeneration;
+    Action? _cancelAssignSpawn;
 
-    void Assign(string name, string team, Action<string> report, Action? prepare = null, bool equipOnAssign = false)
+    void CancelAssignments(bool removeSpawn = true)
     {
+        ++_assignGeneration;
+        _assignQueue.Clear();
+        _assigning = false;
+        var cancel = _cancelAssignSpawn;
+        _cancelAssignSpawn = null;
+        if (removeSpawn) cancel?.Invoke();
+    }
+
+    void Assign(string name, string team, Action<string> report, Action<RecordingEdits>? configure = null,
+        bool equipOnAssign = false, bool persistModel = true, Action<bool>? completed = null)
+    {
+        var generation = _assignGeneration;
+        var map = Server.MapName;
+        var folder = _category;
+        bool Current() => generation == _assignGeneration && map == Server.MapName && folder == _category;
         _assignQueue.Enqueue(() =>
         {
-            void Done(string s) { try { report(s); } finally { _assigning = false; NextAssign(); } }
-            try { if (File.Exists(PathOf(name))) prepare?.Invoke(); }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            { Done($"could not prepare '{name}': {ex.Message}"); return; }
-            AssignNow(name, team, Done, equipOnAssign);
+            bool reported = false;
+            void Done(bool ok, string detail)
+            {
+                if (reported || !Current()) return;
+                reported = true;
+                try { report(detail); completed?.Invoke(ok); }
+                catch (Exception ex) { Logger.LogWarning(ex, "Assignment result for {Movement}", name); }
+                finally { if (Current()) { _cancelAssignSpawn = null; _assigning = false; NextAssign(); } }
+            }
+            void Guard(Action action)
+            {
+                if (!Current() || reported) return;
+                try { action(); }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Could not assign {Movement}", name);
+                    Done(false, $"could not assign '{name}': {ex.Message}");
+                }
+            }
+            Guard(() => AssignNow(name, team, Done, Guard, configure, equipOnAssign, persistModel));
         });
         NextAssign();
     }
@@ -843,47 +893,77 @@ public partial class FakeMimic : BasePlugin
         _assignQueue.Dequeue()();
     }
 
-    // right after a map load the bot took longer than 0.5 s to come in ("bot was not added"): looked for up to 3 s
     const float BotJoinStep = 0.25f;
     const int BotJoinTries = 12;
-    const int BotQuotaWrapped = 64;   // the incrementvar max
+    const int BotQuotaWrapped = 64;
 
-    void AssignNow(string name, string team, Action<string> report, bool equipOnAssign)
+    void AssignNow(string name, string team, Action<bool, string> report, Action<Action> guard,
+        Action<RecordingEdits>? configure, bool equipOnAssign, bool persistModel)
     {
-        if (!File.Exists(PathOf(name))) { report($"no recording '{name}'"); return; }
+        if (team is not ("ct" or "t")) { report(false, "unknown bot team"); return; }
+        if (!StorageFiles.SafeName(name) || !File.Exists(PathOf(name))) { report(false, $"no recording '{name}'"); return; }
         var rec = Recording.Load(PathOf(name));
-        var before = FakeDemoPlayers.All().Where(p => p.IsBot).Select(p => p.Slot).ToHashSet();
-        var plainBefore = FakeDemoPlayers.All().Count(p => p is { IsValid: true, IsBot: true, IsHLTV: false });
-        // bot_add raises bot_quota by 2 in CS2 (see fd_actions.cfg), lower it back by 1. bot_join_after_player:
-        // until the player picked a team (just after the map load) no bot came in ("bot was not added")
+        var target = team == "ct" ? 3 : 2;
+        bool IsBot(CCSPlayerController p) => p is { IsValid: true, IsBot: true, IsHLTV: false };
+        var before = FakeDemoPlayers.All().Where(IsBot).Select(p => p.EntityHandle.Raw).ToHashSet();
         Server.ExecuteCommand($"bot_join_after_player 0; bot_add_{team}; incrementvar bot_quota 0 64 -1");
-        // in the map's first seconds bot_add lets the bot in without raising bot_quota: incrementvar wraps 0 -> 64
-        // and the game filled the map with bots (2026-11-14: 24). The quota is set to the bots plus this one
+        var spawned = FakeDemoPlayers.All().Where(p => IsBot(p) && p.TeamNum == target && !before.Contains(p.EntityHandle.Raw)).Take(2).ToArray();
+        if (spawned.Length == 1)
+        {
+            // Only retire a bot actually observed during our command. A late ambiguous bot is not
+            // safe to kick: it may belong to a different tool (even if it joined the same team).
+            var handle = spawned[0].EntityHandle.Raw;
+            var map = Server.MapName;
+            _cancelAssignSpawn = () =>
+            {
+                if (map != Server.MapName) return;
+                var bot = FakeDemoPlayers.All().FirstOrDefault(p => IsBot(p) && p.EntityHandle.Raw == handle);
+                if (bot != null && !_replays.Any(x => x.Bot is { IsValid: true } owner && owner.EntityHandle.Raw == handle))
+                    Kick([bot]);
+            };
+        }
         void Unwrap()
         {
             if ((CounterStrikeSharp.API.Modules.Cvars.ConVar.Find("bot_quota")?.GetPrimitiveValue<int>() ?? 0) >= BotQuotaWrapped)
-                Server.ExecuteCommand($"bot_quota {plainBefore + 1}");
+                Server.ExecuteCommand($"bot_quota {before.Count + 1}");
         }
-        Server.NextFrame(Unwrap);
-        void Look(int tries)
+        Server.NextFrame(() => guard(Unwrap));
+        void Look(int tries) => guard(() =>
         {
             Unwrap();
-            var bot = FakeDemoPlayers.All().FirstOrDefault(p => p.IsBot && !p.IsHLTV && !before.Contains(p.Slot));
-            if (bot == null && tries > 1) { AddTimer(BotJoinStep, () => Look(tries - 1)); return; }
-            if (bot == null) { Server.ExecuteCommand($"bot_quota {plainBefore}"); report("bot was not added"); return; }
-            _bc?.Lock(bot.Slot, LockKind.All);   // stands still until fm_go
-            // the movement had a bot (another model or team picked while it plays): that bot goes, or it
-            // stayed on the map as a plain bot running around by itself
-            var old = _replays.Where(x => x.Name == name && x.Bot is { IsValid: true } && x.Bot != bot).Select(x => x.Bot!).ToList();
-            foreach (var o in old) _bc?.StopReplay(o.Slot);
-            if (old.Count > 0) Kick(old);
-            _replays.RemoveAll(x => x.Name == name);
-            var replay = new Replay { Name = name, Rec = rec, Edits = EditsOf(name), Bot = bot };
-            _replays.Add(replay);
-            ApplyBotDisplayName(replay);
-            if (equipOnAssign) PrepareAutoBotLoadout(replay);
-            report($"{bot.PlayerName} ({team.ToUpper()}) plays '{name}'");
-        }
+            var candidates = FakeDemoPlayers.All().Where(p => IsBot(p) && p.TeamNum == target && !before.Contains(p.EntityHandle.Raw)).Take(2).ToArray();
+            if (candidates.Length == 0 && tries > 1) { AddTimer(BotJoinStep, () => Look(tries - 1)); return; }
+            if (candidates.Length != 1)
+            {
+                if (candidates.Length == 0) Server.ExecuteCommand($"bot_quota {FakeDemoPlayers.All().Count(IsBot)}");
+                report(false, candidates.Length == 0 ? $"no new {team.ToUpperInvariant()} bot" : "multiple new bots on the requested team; assignment was not guessed");
+                return;
+            }
+            var bot = candidates[0];
+            try
+            {
+                if (!File.Exists(PathOf(name))) throw new IOException("recording no longer exists");
+                var edits = EditsOf(name);
+                var oldModel = edits.Model;
+                configure?.Invoke(edits);
+                _bc?.Lock(bot.Slot, LockKind.All);
+                if (persistModel && oldModel != edits.Model) edits.Save(EditsPathOf(name));
+                var old = _replays.Where(x => x.Name == name && x.Bot is { IsValid: true } && x.Bot.EntityHandle.Raw != bot.EntityHandle.Raw)
+                    .Select(x => x.Bot!).ToList();
+                if (old.Count > 0) Kick(old);
+                _replays.RemoveAll(x => x.Name == name);
+                var replay = new Replay { Name = name, Rec = rec, Edits = edits, Bot = bot };
+                _replays.Add(replay);
+                ApplyBotDisplayName(replay);
+                if (equipOnAssign) PrepareAutoBotLoadout(replay);
+            }
+            catch
+            {
+                if (!_replays.Any(x => x.Bot is { IsValid: true } b && b.EntityHandle.Raw == bot.EntityHandle.Raw)) Kick([bot]);
+                throw;
+            }
+            report(true, $"{bot.PlayerName} ({team.ToUpperInvariant()}) plays '{name}'");
+        });
         AddTimer(BotJoinStep, () => Look(BotJoinTries));
     }
 
@@ -902,6 +982,8 @@ public partial class FakeMimic : BasePlugin
     const float LoopPause = 1f;
     bool _loop;
     int _loopGen;        // a newer start / stop cancels the pending restart
+    sealed record LoopRound(int Generation, Replay[] Bots, bool Preview);
+    LoopRound? _loopRound;
     bool _looping;       // between two passes the bots stand, but playing is still on
     bool _starting;      // Go was called, the replays start after StartDelay
     readonly HashSet<int> _botsPreparingModels = new();
@@ -924,45 +1006,77 @@ public partial class FakeMimic : BasePlugin
     static int PlaybackLead(IEnumerable<Replay> replays) => replays
         .Where(r => r.Bot is { IsValid: true }).Select(r => Math.Max(0, r.Edits.OffsetTicks)).DefaultIfEmpty(0).Min();
 
-    string Play(Action? onStarted = null)
+    string Play(Action? onStarted = null) => PlayRound(onStarted, preview: false);
+
+    string PlayRound(Action? onStarted, bool preview)
     {
+        if (_bc == null) return "CS2-Bot-Controller is not installed";
         var msg = Go(onStarted);
-        if (!_loop || _replays.Count == 0) return msg;
-        var gen = _loopGen;
+        if ((!_loop && !preview) || _replays.Count == 0) return msg;
+        _loopRound = new(_loopGen, _replays.ToArray(), preview);
         _looping = true;
-        var longest = 0;
-        foreach (var r in _replays)
-            longest = Math.Max(longest, r.StartOffset + PreparedTickCount(r.Rec, r.Edits));
-        var seconds = longest / (float)TicksPerSecond;
-        AddTimer(StartDelay + seconds + LoopPause, () =>
-        {
-            if (gen != _loopGen || !_loop) return;
-            var p = LocalHuman();
-            Play(p == null ? null : () => Reshow(p, "FakeMimic", MainMenu));
-        });
-        return msg + $", in a loop every {seconds + LoopPause:0.0} s";
+        return msg + ", in a loop";
     }
 
-    // a take's set of bots again, in a loop (Takes > Preview): the same assignments only start; otherwise
-    // the bots are replaced, one assignment after the other (two at once land on the same new bot)
+    void CheckLoopEnd()
+    {
+        if (_loopRound is not { } round || _starting) return;
+        if (round.Generation != _loopGen || (!round.Preview && !_loop))
+        { _loopRound = null; _looping = false; return; }
+        if (round.Bots.Any(r => r.Bot is { IsValid: true } && (r.Running || r.WaitingToStart))) return;
+        _loopRound = null;
+        if (round.Bots.Any(r => !r.Ended || r.Bot is not { IsValid: true } || !_replays.Contains(r)))
+        {
+            _looping = false;
+            Server.PrintToConsole("[FM] loop stopped: a bot did not finish its recording");
+            if (round.Preview) _api?.RaiseBotsStopped();
+            return;
+        }
+        AddTimer(LoopPause, () =>
+        {
+            if (round.Generation != _loopGen) return;
+            if (!round.Preview && !_loop) { _looping = false; return; }
+            var p = LocalHuman();
+            PlayRound(p == null ? null : () => Reshow(p, "FakeMimic", MainMenu), round.Preview);
+        });
+    }
+
+    // A take refers to the current map's folder and a precise set of actors. Preview never changes the
+    // normal Once/Loop preference, and applying a captured model never rewrites the movement's FME.
     string PlaySetup(string folder, IReadOnlyList<TakeBot> bots, Action? started)
     {
         if (_bc == null) return "CS2-Bot-Controller is not installed";
-        if (folder != _category) SetFolder(folder);
-        static string Key(IEnumerable<(string Name, int Team)> set) => string.Join("|", set.Select(x => $"{x.Name}:{x.Team}").Order());
-        var now = Key(_replays.Where(r => r.Bot is { IsValid: true }).Select(r => (r.Name, (int)r.Bot!.TeamNum)));
-        _loop = true;   // for this run only: the saved Bots play mode stays
-        if (now == Key(bots.Select(b => (b.Recording, b.Team)))) return Play(started);
+        if (_recName != null || _take != null) return "stop the recording before previewing";
+        if (!StorageFiles.SafeName(folder) || bots.Count == 0 || bots.Any(b => b.Team is not (2 or 3) ||
+                !StorageFiles.SafeName(b.Recording) ||
+                !File.Exists(Path.Combine(MapRoot, folder, b.Recording + Ext))) ||
+            bots.Select(b => b.Recording).Distinct(StringComparer.OrdinalIgnoreCase).Count() != bots.Count)
+            return "preview unavailable: the take's movement setup is incomplete";
 
-        Halt();
-        _replays.Clear();
-        Server.ExecuteCommand("fd_botkick");
-        var gen = ++_loopGen;
+        var now = _replays.Where(r => r.Bot is { IsValid: true }).Select(r => (r.Name, (int)r.Bot!.TeamNum, WornModel(r)))
+            .OrderBy(x => x.Item1, StringComparer.OrdinalIgnoreCase);
+        var wanted = bots.Select(b => (b.Recording, b.Team, b.Model)).OrderBy(x => x.Recording, StringComparer.OrdinalIgnoreCase);
+        if (folder == _category && now.SequenceEqual(wanted))
+            return PlayRound(started, preview: true);
+
+        // Cancel before changing folders. Do not remove ordinary game bots belonging to another tool.
+        Clear();
+        if (folder != _category) SetFolder(folder);
+        var gen = _loopGen;
+        _looping = true; // allow Halt even while the preview is waiting for its bots
         void Next(int i)
         {
-            if (gen != _loopGen) return;   // stopped or started otherwise meanwhile
-            if (i == bots.Count) { Play(started); return; }
-            Assign(bots[i].Recording, bots[i].Team == 3 ? "ct" : "t", _ => AddTimer(0.3f, () => Next(i + 1)));
+            if (gen != _loopGen) return;
+            if (i == bots.Count) { PlayRound(started, preview: true); return; }
+            var actor = bots[i];
+            Assign(actor.Recording, actor.Team == 3 ? "ct" : "t",
+                text => Server.PrintToConsole("[FM] preview: " + text),
+                edits => edits.Model = actor.Model, persistModel: false, completed: ok =>
+                {
+                    if (gen != _loopGen) return;
+                    if (ok) AddTimer(0.3f, () => Next(i + 1));
+                    else Clear();
+                });
         }
         AddTimer(0.5f, () => Next(0));
         return $"setting up {bots.Count} bot(s) of this demo, then they play it in a loop";
@@ -972,6 +1086,7 @@ public partial class FakeMimic : BasePlugin
     {
         if (_bc == null) return "CS2-Bot-Controller is not installed";
         var gen = ++_loopGen;
+        _loopRound = null;
         _looping = false;
         _starting = true;
         _replays.RemoveAll(r => r.Bot is not { IsValid: true });
@@ -994,7 +1109,7 @@ public partial class FakeMimic : BasePlugin
             _botsPreparingModels.Add(slot);
             bc.StopReplay(slot);
             bc.Lock(slot, LockKind.All);
-            r.Running = false;
+            r.Running = r.WaitingToStart = r.Ended = false;
             r.Prepared = null;
             (r.PausedAt, r.BrakeTo) = (-1, -1);
         }
@@ -1049,7 +1164,7 @@ public partial class FakeMimic : BasePlugin
             _starting = false;
             foreach (var r in replays)
             {
-                if (r.Prepared == null || r.Bot is not { IsValid: true } bot || bot.PlayerPawn.Value is not { } pawn) continue;
+                if (r.Prepared == null || r.Bot is not { IsValid: true } bot || bot.PlayerPawn.Value is not { IsValid: true } pawn) continue;
                 // the weapons were given a moment ago and are still being drawn: a shot in the first second was lost
                 foreach (var h in pawn.WeaponServices?.MyWeapons.ToList() ?? new())
                 {
@@ -1062,12 +1177,22 @@ public partial class FakeMimic : BasePlugin
                 // a later start keeps the bot frozen at its spawn until its time comes
                 void Start()
                 {
-                    if (gen != _loopGen || !bot.IsValid) return;
+                    if (gen != _loopGen) return;
+                    r.WaitingToStart = false;
+                    if (!bot.IsValid || !_replays.Contains(r)) return;
                     _bc.Unlock(bot.Slot, LockKind.All);
                     r.Running = _bc.StartReplay(bot.Slot);
-                    if (!r.Running) Server.PrintToConsole($"[FM] replay '{r.Name}' did not start on {bot.PlayerName}");
+                    if (!r.Running)
+                    {
+                        _bc.Lock(bot.Slot, LockKind.All);
+                        Server.PrintToConsole($"[FM] replay '{r.Name}' did not start on {bot.PlayerName}");
+                    }
                 }
-                if (r.StartOffset > 0) AddTimer(r.StartOffset / (float)TicksPerSecond, Start);
+                if (r.StartOffset > 0)
+                {
+                    r.WaitingToStart = true;
+                    AddTimer(r.StartOffset / (float)TicksPerSecond, Start);
+                }
                 else Start();
             }
             onStarted?.Invoke();
@@ -1130,7 +1255,9 @@ public partial class FakeMimic : BasePlugin
 
     string Halt()
     {
+        CancelAssignments();
         _loopGen++;
+        _loopRound = null;
         _starting = false;
         _botsPreparingModels.Clear();
         _looping = false;
@@ -1138,18 +1265,16 @@ public partial class FakeMimic : BasePlugin
         {
             _bc?.StopReplay(r.Bot!.Slot);
             _bc?.Lock(r.Bot!.Slot, LockKind.All);
-            r.Running = false;
+            r.Running = r.WaitingToStart = false;
             (r.PausedAt, r.BrakeTo) = (-1, -1);
         }
+        _api?.RaiseBotsStopped();
         return "replays stopped";
     }
 
     string Clear()
     {
-        _loopGen++;
-        _starting = false;
-        _botsPreparingModels.Clear();
-        _looping = false;
+        Halt();
         // their bots go too
         var bots = _replays.Where(r => r.Bot is { IsValid: true }).Select(r => r.Bot!).ToList();
         Kick(bots);
@@ -2002,7 +2127,7 @@ public partial class FakeMimic : BasePlugin
                 Bind = "fm_open folders", Kind = ApiRowKind.Choice, Options = shown.Append(many ? "All ›" : "+ New").ToList(), Selected = 0,
                 Choose = (pl, i) =>
                 {
-                    if (i < shown.Count) { SetFolder(shown[i]); Say(pl, $"folder: {shown[i]}"); MainMenu(pl); }
+                    if (i < shown.Count) { if (SetFolder(shown[i], pl)) Say(pl, $"folder: {shown[i]}"); MainMenu(pl); }
                     else if (many) CategoriesMenu(pl);
                     else NewFolder(pl);
                 },
@@ -2020,7 +2145,7 @@ public partial class FakeMimic : BasePlugin
 
         // Off / Once / Loop: starting and how, in one row; the segment of what plays now is lit
         var assigned = _replays.Count(r => r.Bot is { IsValid: true });
-        var playing = _replays.Any(r => r.Running) || _looping || _starting;
+        var playing = _replays.Any(r => r.Running || r.WaitingToStart) || _looping || _starting;
         items.Add(new("Bots play", _ => { })
         {
             Kind = ApiRowKind.Choice, Options = new[] { "Off", "Once", "Loop" }, Selected = !playing ? 0 : _loop ? 2 : 1,
@@ -2130,19 +2255,29 @@ public partial class FakeMimic : BasePlugin
         return list.Distinct().ToList();
     }
 
-    void SetFolder(string folder)
+    bool SetFolder(string folder, CCSPlayerController? player = null)
     {
+        if (folder != _category)
+        {
+            if (_recName != null || _take != null)
+            {
+                if (player != null) Say(player, "stop the recording before opening another folder");
+                return false;
+            }
+            Clear();
+        }
         _recPage = 0;
         _category = folder;
         Directory.CreateDirectory(MapDir);
         File.WriteAllLines(RecentPath, RecentFolders());
+        return true;
     }
 
     void NewFolder(CCSPlayerController p) => NewFolder(p, MainMenu);
 
     void NewFolder(CCSPlayerController p, Action<CCSPlayerController> back) =>
         AskText(p, "folder name (one moment = one folder)",
-            (pl, n) => { SetFolder(n); Say(pl, $"folder: {n}"); back(pl); });
+            (pl, n) => { if (SetFolder(n, pl)) Say(pl, $"folder: {n}"); back(pl); });
 
     // a name is optional: 1 records under the next free default name (m1, m2, ...), or a name typed in
     // chat while this screen is open starts the recording under that name
@@ -2212,6 +2347,7 @@ public partial class FakeMimic : BasePlugin
                 if (Directory.Exists(dir)) tx.StageMove(dir, dest, directory: true);
                 if (Directory.Exists(takes)) tx.StageMove(takes, moved, directory: true);
                 tx.Commit();
+                if (_category != selected) CancelAssignments();
                 _category = selected;
                 return $"folder '{from}' renamed to '{to}'";
             });
@@ -2286,7 +2422,7 @@ public partial class FakeMimic : BasePlugin
         void Back(CCSPlayerController pl) => CategoriesMenu(pl, page);
         var items = new List<MenuItem>
         {
-            new("Open folder", pl => { SetFolder(name); Say(pl, $"folder: {name}"); MainMenu(pl); }),
+            new("Open folder", pl => { if (SetFolder(name, pl)) Say(pl, $"folder: {name}"); MainMenu(pl); }),
             new("Rename folder", pl => RenameFolder(pl, name, page)),
             new("Delete folder…", pl => DeleteFolderMenu(pl, name, who => FolderActions(who, name, page), page), Accent: true),
         };
@@ -2491,7 +2627,7 @@ public partial class FakeMimic : BasePlugin
     [ConsoleCommand("fm_bots", "fm_bots - start the assigned bots (Once / Loop as set) or stop them")]
     public void CmdBots(CCSPlayerController? caller, CommandInfo cmd)
     {
-        if (_replays.Any(r => r.Running) || _looping || _starting) { Tell(caller, "Bots stopped", Halt()); return; }
+        if (_replays.Any(r => r.Running || r.WaitingToStart) || _looping || _starting) { Tell(caller, "Bots stopped", Halt()); return; }
         if (!_replays.Any(r => r.Bot is { IsValid: true })) { Tell(caller, "No bots assigned", "no bots assigned: Movements › a movement › Assign to a bot"); return; }
         Tell(caller, _loop ? "Bots: loop" : "Bots: once", Play());
         _api?.RaiseBotsStarted();
@@ -2501,8 +2637,9 @@ public partial class FakeMimic : BasePlugin
     public void CmdLoop(CCSPlayerController? caller, CommandInfo cmd)
     {
         SetLoop(!_loop);
-        var playing = _replays.Any(r => r.Running) || _looping || _starting;
+        var playing = _replays.Any(r => r.Running || r.WaitingToStart) || _looping || _starting;
         Tell(caller, _loop ? "Bots play: Loop" : "Bots play: Once", playing ? Play() : $"bots will play {(_loop ? "in a loop" : "once")}");
+        if (playing) _api?.RaiseBotsStarted();
     }
 
     [ConsoleCommand("fm_halt", "fm_halt - stop all replays")]
@@ -2519,6 +2656,7 @@ public partial class FakeMimic : BasePlugin
     [ConsoleCommand("fm_kickall", "fm_kickall - remove every bot (GOTV stays)")]
     public void CmdKickAll(CCSPlayerController? caller, CommandInfo cmd)
     {
+        Halt();
         _replays.Clear();
         // through Kick: it sets bot_quota too, a plain disconnect left the quota and the game added a new bot
         Kick(FakeDemoPlayers.All().Where(p => p is { IsValid: true, IsBot: true, IsHLTV: false }).ToList());
@@ -2530,7 +2668,7 @@ public partial class FakeMimic : BasePlugin
         foreach (var p in FakeDemoPlayers.All().Where(p => p is { IsValid: true, IsHLTV: false }))
         {
             var o = p.PlayerPawn.Value?.AbsOrigin;
-            var r = _replays.FirstOrDefault(x => x.Bot == p);
+            var r = _replays.FirstOrDefault(x => x.Bot is { IsValid: true } b && b.EntityHandle.Raw == p.EntityHandle.Raw);
             var wpn = p.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
             cmd.ReplyToCommand($"[FM] {p.PlayerName} alive={p.PawnIsAlive} hp={p.PlayerPawn.Value?.Health} speed={p.PlayerPawn.Value?.AbsVelocity.Length2D():0} pos={o?.X:0},{o?.Y:0},{o?.Z:0} weapon={wpn?.DesignerName}:{wpn?.Clip1} col={p.PlayerPawn.Value?.Collision.CollisionGroup}" +
                                (r != null && _bc != null ? $" replay={r.Name} {(r.PausedAt >= 0 ? r.PausedAt : _bc.IsReplaying(p.Slot) ? Cursor(r) : -1)}/{r.Length}{(r.PausedAt >= 0 ? " paused" : "")}" : ""));

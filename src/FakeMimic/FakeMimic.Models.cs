@@ -109,9 +109,9 @@ public partial class FakeMimic
             else if (fromList) Reshow(p, RecordingsTitle, RecordingsMenu);
             else if (ReferenceEquals(_menu, screen) && screen != null)
                 Reshow(p, screen.Title, pl => RecordingMenu(pl, name));
-        }, () =>
+        }, e =>
         {
-            var old = EditsOf(name).Model;
+            var old = e.Model;
             if (useAutoPreset)
             {
                 var oldTeam = AssignedTeamIndex(name);
@@ -119,7 +119,7 @@ public partial class FakeMimic
                 model = (_autoBot != 0 && oldTeam != target) ? PresetModel(team)
                     : old != "" && FactionFits(FactionOf(old), team) ? old : "";
             }
-            if (old != model) SetModel(name, model);
+            e.Model = model;
         });
     }
 

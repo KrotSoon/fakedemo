@@ -103,12 +103,10 @@ public partial class FakeMimic
         if (_recordingBotTeam is 2 or 3) team = _recordingBotTeam;
         if (team is not (2 or 3)) return;
         var t = team == 3 ? "ct" : "t";
-        Assign(name, t, s => { if (LocalHuman() is { } p) Say(p, s); }, () =>
+        Assign(name, t, s => { if (LocalHuman() is { } p) Say(p, s); }, e =>
         {
-            var e = EditsOf(name);
             if (!string.IsNullOrEmpty(e.Model) || PresetModel(t) is not { Length: > 0 } model) return;
             e.Model = model;
-            e.Save(EditsPathOf(name));
         }, equipOnAssign: true);
     }
 

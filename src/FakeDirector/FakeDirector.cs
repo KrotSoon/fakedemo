@@ -50,7 +50,7 @@ public class FakeDirector : BasePlugin
     {
         // every 2 s: a hot reload of this plugin, or of FakeMimic alone, hooks into the new FakeMimic again
         AddTimer(2f, Hook, CounterStrikeSharp.API.Modules.Timers.TimerFlags.REPEAT);
-        RegisterListener<Listeners.OnMapStart>(_ => { _ghosts.Clear(); _preview = null; _folder = null; });
+        RegisterListener<Listeners.OnMapStart>(_ => { _ghosts.Clear(); _preview = _previewFolder = null; _previewBots = new(); _folder = null; });
         // the preview is only for the player: GOTV and bots never get it
         RegisterListener<Listeners.CheckTransmit>(infos =>
         {
@@ -66,22 +66,51 @@ public class FakeDirector : BasePlugin
     public override void OnAllPluginsLoaded(bool hotReload) => Hook();
 
     // once per FakeMimic instance; a hot reload of this plugin alone does not call OnAllPluginsLoaded, so Load hooks too
+    Func<ApiMenuItem>? _menuRow;
+
     void Hook()
     {
         var fm = FakeMimic.Get();
-        if (fm != null && ReferenceEquals(fm, _fm)) return;
+        if (ReferenceEquals(fm, _fm)) return;
+        Unhook();
+        if (fm == null) return;
+        if (fm.Version != IFakeMimicApi.CurrentVersion)
+        {
+            Logger.LogWarning("FakeMimic API {Have}, FakeDirector was built for {Want}: install matching versions", fm.Version, IFakeMimicApi.CurrentVersion);
+            return;
+        }
         _fm = fm;
-        if (_fm == null) { Logger.LogError("FakeMimic API not found: FakeDirector needs FakeMimic"); return; }
-        if (_fm.Version != IFakeMimicApi.CurrentVersion)
-            Logger.LogWarning("FakeMimic API {Have}, FakeDirector was built for {Want}: install matching versions", _fm.Version, IFakeMimicApi.CurrentVersion);
-        _fm.TakeStarted += _ => ClearPreview();
-        _fm.BotsStarted += ClearPreview;   // the player's own start: the preview's routes would not match
-        _fm.MapCleared += OnMapCleared;
-        _fm.TakeStopped += OnTakeStopped;
-        _fm.AddMainMenuItem(() => new ApiMenuItem("Demos ›", p => { _folder = null; TakesMenu(p); }) { Bind = "fm_open demos", Value = DisplayTakes(LogPath(Server.MapName, _fm.Folder), out var error).Count.ToString() + (error == null ? "" : " (!)") });
+        fm.TakeStarted += OnTakeStarted;
+        fm.BotsStarted += ClearPreview;
+        fm.BotsStopped += ClearPreview;
+        fm.MapCleared += OnMapCleared;
+        fm.TakeStopped += OnTakeStopped;
+        _menuRow = () => new ApiMenuItem("Demos ›", p => { _folder = null; TakesMenu(p); })
+            { Bind = "fm_open demos", Value = DisplayTakes(LogPath(Server.MapName, fm.Folder), out var error).Count.ToString() + (error == null ? "" : " (!)") };
+        fm.AddMainMenuItem(_menuRow);
     }
 
-    public override void Unload(bool hotReload) => ClearPreview();
+    void OnTakeStarted(TakeInfo _) => ClearPreview();
+
+    void Unhook()
+    {
+        if (_fm is not { } fm) return;
+        fm.TakeStarted -= OnTakeStarted;
+        fm.BotsStarted -= ClearPreview;
+        fm.BotsStopped -= ClearPreview;
+        fm.MapCleared -= OnMapCleared;
+        fm.TakeStopped -= OnTakeStopped;
+        if (_menuRow != null) fm.RemoveMainMenuItem(_menuRow);
+        _menuRow = null;
+        _fm = null;
+        ClearPreview();
+    }
+
+    public override void Unload(bool hotReload)
+    {
+        StopPreview();
+        Unhook();
+    }
 
     // ---------------- storage ----------------
 
@@ -530,18 +559,26 @@ public class FakeDirector : BasePlugin
     static readonly Color RouteT = Color.FromArgb(255, 255, 150, 40), RouteCT = Color.FromArgb(255, 90, 160, 255);
     static readonly Color StartPost = Color.FromArgb(255, 228, 174, 57);
 
+    string? _previewFolder;
+
     void Preview(CCSPlayerController p, TakeRecord t)
     {
-        ClearPreview();
-        var playable = t.Bots.Where(b => _fm?.Route(Folder, b.Recording) is { Path.Count: > 0 }).ToList();
-        var missing = t.Bots.Count - playable.Count;
-        _previewBots = playable;
-        DrawRoutes();
-        _preview = t.Demo;
-        if (_fm == null || playable.Count == 0) { _fm?.Say(p, "the recordings of this demo are gone"); return; }
+        if (_fm is not { } fm) return;
+        if (_preview != null) StopPreview();
+        var folder = Folder;
+        if (t.Bots.Count == 0 || t.Bots.Any(b => fm.Route(folder, b.Recording) is not { Path.Count: > 0 }))
+        { fm.Say(p, "preview unavailable: one or more recordings are missing"); return; }
         var demo = t.Demo;
-        _fm.Say(p, _fm.PlaySetup(Folder, playable, () => _fm.Say(p, $"preview of {demo}: the bots play it in a loop, J to see them through walls"))
-            + (missing > 0 ? $"; {missing} recording(s) are gone" : ""));
+        var result = fm.PlaySetup(folder, t.Bots, () =>
+        {
+            if (_preview == demo && p.IsValid) fm.Say(p, $"preview of {demo}: the bots play it in a loop, J to see them through walls");
+        });
+        fm.Say(p, result);
+        if (!result.StartsWith("go: ", StringComparison.Ordinal) && !result.StartsWith("setting up ", StringComparison.Ordinal)) return;
+        _previewFolder = folder;
+        _previewBots = t.Bots;
+        _preview = demo;
+        DrawRoutes();
     }
 
     List<TakeBot> _previewBots = new();
@@ -552,7 +589,7 @@ public class FakeDirector : BasePlugin
         _ghosts.Clear();
         foreach (var b in _previewBots)
         {
-            if (_fm?.Route(Folder, b.Recording) is not { Path.Count: > 0 } route) continue;
+            if (_previewFolder == null || _fm?.Route(_previewFolder, b.Recording) is not { Path.Count: > 0 } route) continue;
             var color = b.Team == 3 ? RouteCT : RouteT;
             var step = Math.Max(1, (route.Path.Count + MaxSegments - 1) / MaxSegments);
             var prev = route.Path[0];
@@ -598,6 +635,7 @@ public class FakeDirector : BasePlugin
         _ghosts.Clear();
         _previewBots = new();
         _preview = null;
+        _previewFolder = null;
     }
 
     void GoToStart(CCSPlayerController p, TakeBot b)

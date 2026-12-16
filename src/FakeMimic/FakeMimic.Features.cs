@@ -398,10 +398,15 @@ public partial class FakeMimic
             Server.PrintToConsole($"[FM] replay '{r.Name}' did not load after a collision");
             return false;
         }
-        r.Map = map;
         _bc.Unlock(r.Bot.Slot, LockKind.All);
-        r.Running = _bc.StartReplay(r.Bot.Slot);
-        return r.Running;
+        if (!_bc.StartReplay(r.Bot.Slot))
+        {
+            _bc.Lock(r.Bot.Slot, LockKind.All);
+            return false;
+        }
+        r.Map = map;
+        r.Running = true;
+        return true;
     }
 
     // braking: a player walking towards the bot is in its next spot already, it stops where it is
@@ -427,6 +432,8 @@ public partial class FakeMimic
     void Pause(Replay r, int at)
     {
         r.PausedAt = at;
+        r.ResumeFailures = 0;
+        r.ResumeAfterTick = 0;
         r.BrakeTo = -1;
         r.ClearSince = -1;
         _bc!.StopReplay(r.Bot!.Slot);
@@ -436,12 +443,21 @@ public partial class FakeMimic
     // from a standstill at Post(PausedAt - 1) up to the recorded speed over RampTicks
     void Resume(Replay r)
     {
+        if (Server.TickCount < r.ResumeAfterTick) return;
         var at = r.PausedAt;
-        r.PausedAt = -1;
-        if (r.Prepared == null) return;
+        if (r.Prepared == null) { r.Running = false; return; }
         double Tau(int k) => k * (double)k / (2 * RampTicks);
         var (ticks, commands, map) = Slowed(r.Prepared, at - 1, RampTicks, Tau, k => (float)k / RampTicks);
-        Load(r, ticks, commands, map, at - 1 + (int)Math.Round(Tau(RampTicks)) + 1);
+        if (Load(r, ticks, commands, map, at - 1 + (int)Math.Round(Tau(RampTicks)) + 1))
+        {
+            r.PausedAt = -1;
+            return;
+        }
+        r.ResumeAfterTick = Server.TickCount + 16;
+        if (++r.ResumeFailures < 3) return;
+        r.Running = false;
+        Server.PrintToConsole($"[FM] replay '{r.Name}' stopped: could not resume at tick {at}; start a new run to retry");
+        if (!_looping && LocalHuman() is { } p) Reshow(p, "FakeMimic", MainMenu);
     }
 
     // ---------------- the map as it was before the bots ----------------
