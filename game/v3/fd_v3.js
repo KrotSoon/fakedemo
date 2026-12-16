@@ -9,36 +9,68 @@
     // =====================================================================
     const ID = 'fd_v3';
 
-    if (globalThis[ID] !== undefined) {
-        for (const c of globalThis[ID].commands) { try { c.unregister(); } catch (e) { } }
+    const previous = globalThis[ID];
+    if (previous !== undefined) {
+        for (const c of previous.commands) { try { c.unregister(); } catch (e) { } }
         delete globalThis[ID];
     }
     mirv.events.clientFrameStageNotify.off(ID);
 
     const msg = (s) => mirv.message('[FakeDemo] ' + s + '\n');
-    const run = (s) => { try { mirv.exec(s); } catch (e) { mirv.warning('[FakeDemo] ' + s + ': ' + e + '\n'); } };
+    const run = (s) => {
+        try { mirv.exec(s); return true; }
+        catch (e) { mirv.warning('[FakeDemo] ' + s + ': ' + e + '\n'); return false; }
+    };
 
-    // inDemo: V3 is on. waitTick: the demo was seen, V3 goes on once it really plays (its entities are there
-    // only after the first ticks, and v3_attach.js looks for them)
-    const st = { on: true, inDemo: false, waitTick: -1 };
+    // Preserve ownership and the automatic-switch preference on hot reload.
+    const st = {
+        on: previous?.st?.on ?? true,
+        inDemo: previous?.st?.inDemo ?? false,
+        dirty: previous?.st?.dirty ?? previous?.st?.inDemo ?? false,
+        waitTick: previous?.st?.waitTick ?? -1,
+        retryAt: 0,
+        demoPath: previous?.st?.demoPath ?? ""
+    };
+    const cleanup = () => {
+        if (!st.dirty || Date.now() < st.retryAt) return;
+        st.retryAt = Date.now() + 1000;
+        if (!run('reset; fake')) return;
+        st.inDemo = false;
+        st.dirty = false;
+        st.demoPath = "";
+        st.retryAt = 0;
+        msg('demo ended: V3 cleanup commands sent');
+    };
 
     mirv.events.clientFrameStageNotify.on(ID, () => {
-        if (!st.on) return;
         const playing = mirv.isPlayingDemo();
-        if (playing && !st.inDemo) {
-            const tick = mirv.getDemoTick();
-            if (st.waitTick < 0) { st.waitTick = tick; return; }
-            if (tick === st.waitTick) return;
-            st.inDemo = true; st.waitTick = -1;
-            run('exec fd_unfake; exec v3; fe; exec fd_hlae_own');
-            msg('demo: V3 keys on (fehelp). Fake mode keys come back when the demo ends');
-        } else if (!playing) {
+        if (!playing) {
             st.waitTick = -1;
-            if (st.inDemo) {
-                st.inDemo = false;
-                run('reset; fake');
-                msg('demo ended: V3 keys off, fake mode keys back');
-            }
+            cleanup(); // disabling automatic entry never abandons existing cleanup
+            return;
+        }
+        let path = "";
+        try { path = mirv.getDemoFilePath?.() || ""; } catch (_) { } // older HLAE
+        if (path && st.demoPath && path !== st.demoPath && st.dirty) {
+            if (Date.now() < st.retryAt) return;
+            st.retryAt = Date.now() + 1000;
+            if (!run('reset')) return; // still on a demo: do not activate Fake mode
+            st.inDemo = st.dirty = false;
+            st.waitTick = -1;
+            st.retryAt = 0;
+        }
+        if (path) st.demoPath = path;
+        if (!st.on || st.inDemo || Date.now() < st.retryAt) return;
+        const tick = mirv.getDemoTick();
+        if (st.waitTick < 0) { st.waitTick = tick; return; }
+        if (tick === st.waitTick) return;
+        st.dirty = true; // an exception does not prove that no command got queued
+        st.retryAt = Date.now() + 1000;
+        if (run('exec fd_unfake; exec v3; fe; exec fd_hlae_own')) {
+            st.inDemo = true;
+            st.waitTick = -1;
+            st.retryAt = 0;
+            msg('demo: V3 startup commands sent (fehelp)');
         }
     });
 
@@ -52,5 +84,5 @@
     reg('fd_v3_on', 'FakeDemo: switch V3 on in demos', () => { st.on = true; msg('V3 goes on in demos'); });
     // keep references, otherwise the commands get garbage collected
     globalThis[ID] = { commands, st };
-    msg('V3 goes on by itself in demos');
+    msg(st.on ? 'V3 goes on by itself in demos' : 'Automatic V3 startup is disabled');
 }

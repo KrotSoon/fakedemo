@@ -818,7 +818,35 @@ function Hlae-RecDir($s) {
 }
 
 function Install-V3($s, [string]$cfg) {
-  foreach ($f in Get-ChildItem (Join-Path $Here "game\v3") -File -Include *.cfg, *.js -Recurse) {
+  $userPresets = Join-Path $cfg 'v3_attach_user.cfg'
+  $legacy = Join-Path $cfg 'v3_attach.cfg'
+  $archive = Join-Path $Data 'v3-config-backups'
+  # Back up changed installed files before replacing them. The digest makes repeated upgrades idempotent.
+  $files = @(Get-ChildItem (Join-Path $Here "game\v3") -File -Include *.cfg, *.js -Recurse)
+  foreach ($f in $files) {
+    $dst = Join-Path $cfg $f.Name
+    if ($f.Name -eq 'v3_user.cfg' -or -not [IO.File]::Exists($dst)) { continue }
+    $digest = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
+    if ($digest -eq (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash) { continue }
+    $null = [IO.Directory]::CreateDirectory($archive)
+    $snapshot = Join-Path $archive "$($f.Name).$digest.bak"
+    if (-not [IO.File]::Exists($snapshot)) { [IO.File]::Copy($dst, $snapshot, $false) }
+    if ((Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash -ne $digest) { throw "V3: backup verification failed for $($f.Name)" }
+    Log "V3: previous $($f.Name) saved to $snapshot"
+  }
+  if (-not [IO.File]::Exists($userPresets)) {
+    $migrated = @()
+    if ([IO.File]::Exists($legacy)) {
+      # Migrate only literal ac_def declarations, not old commands or binds.
+      $number = '[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)'
+      $preset = '^\s*(ac_def\s+[A-Za-z0-9_-]+\s+(?:eye|body|hand|handl|gun|nade|drop|c4|ent)\s+(?:auto|obj|level|flat|eye|vel)(?:\s+' + $number + '){9,10})\s*(?://.*)?$'
+      $migrated = @([IO.File]::ReadAllLines($legacy) | ForEach-Object { if ($_ -match $preset) { $Matches[1] } })
+    }
+    $text = (@('// Personal camera presets. Paste the output of ac_print here.') + $migrated) -join "`r`n"
+    Write-Whole $userPresets ($text + "`r`n")
+    if ($migrated.Count) { Log "V3: migrated $($migrated.Count) camera preset(s) to $userPresets" }
+  }
+  foreach ($f in $files) {
     $dst = Join-Path $cfg $f.Name
     # the one file V3 says to edit: an existing one is yours (also an older V3 with its own folder in it)
     if ($f.Name -eq "v3_user.cfg" -and (Test-Path $dst)) {
@@ -1056,17 +1084,32 @@ function Workshop-Items($s) {
   if (-not $s.Cs2Path) { return }
   $root = [IO.Path]::GetFullPath((Join-Path $s.Cs2Path "..\..\workshop\content\730"))
   if (-not (Test-Path $root)) { return }
-  foreach ($d in Get-ChildItem $root -Directory) {
-    # CS:GO leftovers are .bin files without a vpk
-    $f = @(Get-ChildItem $d.FullName -Filter "*_dir.vpk") + @(Get-ChildItem $d.FullName -Filter "$($d.Name).vpk") | Select-Object -First 1
-    if (-not $f) { continue }
-    $key = "$($f.FullName)|$($f.LastWriteTimeUtc.Ticks)"
-    if (-not $script:WsCache.ContainsKey($key)) { $script:WsCache[$key] = Workshop-Item $d $f }
-    if ($script:WsCache[$key]) { $script:WsCache[$key] }
+  foreach ($d in Get-ChildItem -LiteralPath $root -Directory) {
+    $parts = @(Get-ChildItem -LiteralPath $d.FullName -Filter "*.vpk" -File | Sort-Object Name)
+    if (-not $parts.Count) { continue }  # old CS:GO .bin items
+    $preferred = @($parts | Where-Object { $_.Name -like '*_dir.vpk' })
+    if (-not $preferred.Count) { $preferred = @($parts | Where-Object { $_.Name -eq "$($d.Name).vpk" }) }
+    if (-not $preferred.Count) { $preferred = @($parts | Where-Object { $_.BaseName -notmatch '_[0-9]{3}$' }) }
+    $pd = Join-Path $d.FullName "publish_data.txt"
+    $metadata = if ([IO.File]::Exists($pd)) { try { [IO.File]::ReadAllText($pd) } catch { '' } } else { '' }
+    $stamp = (@($parts | ForEach-Object { "$($_.Name)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join ';') + '|' + $metadata
+    $cached = $script:WsCache[$d.FullName]
+    if (-not $cached -or $cached.Stamp -cne $stamp) {
+      $item = if ($preferred.Count -eq 1) { Workshop-Item $d $preferred[0] $parts $metadata }
+      $cached = [pscustomobject]@{ Stamp = $stamp; Item = $item }
+      $script:WsCache[$d.FullName] = $cached
+      if ($preferred.Count -gt 1) { Log "Workshop $($d.Name): unlisted, more than one candidate VPK" }
+    }
+    if ($cached.Item) { $cached.Item }
   }
 }
 
-function Workshop-Item($d, $f) {
+function Workshop-Item($d, $f, $archiveParts = $null, [string]$metadata = '') {
+  if ($null -eq $archiveParts) {
+    $archiveParts = @(Get-ChildItem -LiteralPath $d.FullName -Filter "*.vpk" -File)
+    $pd = Join-Path $d.FullName "publish_data.txt"
+    if ([IO.File]::Exists($pd)) { try { $metadata = [IO.File]::ReadAllText($pd) } catch { } }
+  }
   $files = try { [VpkTree]::List($f.FullName) } catch { return $null }
   $maps = @{}
   foreach ($k in $files.Keys) {
@@ -1078,12 +1121,11 @@ function Workshop-Item($d, $f) {
   $isMod = $parts.Count -and (-not $biggest -or $biggest.Value -lt 1MB)
   if (-not $isMod -and -not $maps.Count) { return $null }   # asset packs of nothing we know
   $title = if ($biggest) { $biggest.Key } else { $d.Name }
-  $pd = Join-Path $d.FullName "publish_data.txt"
-  if ((Test-Path $pd) -and ((Get-Content $pd -Raw -Encoding UTF8) -match '"title"\s+"([^"]+)"')) { $title = $Matches[1] }
+  if ($metadata -match '"title"\s+"([^"]+)"') { $title = $Matches[1] }
   [pscustomobject]@{
     Kind = $(if ($isMod) { "mod" } else { "workshop" }); Id = $d.Name; Title = $title
     # (a multi-part VPK: all its parts)
-    Map = $(if ($biggest) { $biggest.Key } else { "" }); Size = (Get-ChildItem $d.FullName -Filter *.vpk | Measure-Object Length -Sum).Sum; Parts = $parts
+    Map = $(if ($biggest) { $biggest.Key } else { "" }); Size = ($archiveParts | Measure-Object Length -Sum).Sum; Parts = $parts
     Preview = Join-Path $Data "ws\$($d.Name).img"
   }
 }

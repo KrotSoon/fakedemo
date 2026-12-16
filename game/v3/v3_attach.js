@@ -8,13 +8,16 @@
     const VIEW_ID = ID + '/view';
 
     // ---- clean reload ----
-    if (globalThis[ID] !== undefined) {
-        for (const c of globalThis[ID].commands) { try { c.unregister(); } catch (e) { } }
+    const previous = globalThis[ID];
+    if (previous !== undefined) {
+        try { previous.finishStep?.(); } catch (_) { }
+        for (const c of previous.commands) { try { c.unregister(); } catch (e) { } }
         delete globalThis[ID];
     }
     mirv.events.cViewRenderSetupView.off(VIEW_ID);
     mirv.events.cViewRenderSetupView.off(ID + '/sm');
     mirv.events.cViewRenderSetupView.off(ID + '/sens');
+    mirv.events.clientFrameStageNotify.off(ID + '/step');
 
     const msg =(s) => mirv.message('[ac] ' + s + '\n');
     const warn = (s) => mirv.warning('[ac] ' + s + '\n');
@@ -463,7 +466,29 @@
         exec('cl_view_near_hud_player_eye_dist ' + (free ? 0 : 20));
         exec('cl_view_near_other_player_eye_dist ' + (free ? 0 : 16));
     };
+    let v3Paused = previous?.isV3Paused?.() ?? false;
+    let ownsStep = false;
+    const finishStep = () => {
+        if (!ownsStep) return;
+        exec(mirv.isPlayingDemo() ? 'host_framerate 10000000' : 'host_framerate 0');
+        ownsStep = false;
+    };
+    const cancelStep = () => {
+        finishStep();
+        mirv.events.cViewRenderSetupView.off(ID + '/sm');
+    };
+    mirv.events.clientFrameStageNotify.on(ID + '/step', () => {
+        if ((ownsStep || v3Paused) && !mirv.isPlayingDemo()) {
+            v3Paused = false;
+            cancelStep();
+        }
+    });
+    reg('ac_pause_state', 'V3 owned pause state: 0 before changing speed, 1 after setting V3 pause', (a) => {
+        cancelStep();
+        v3Paused = a[0] === '1';
+    });
     const specMode = (n) => {
+        cancelStep();
         if (n === 4) specPawnIdx(); // cache the watched player: the free camera has none
         exec('spec_mode ' + n);
         // from the free camera CS2 picks some player for POV: go back to the one watched before
@@ -472,8 +497,7 @@
         if (want !== undefined) nearEye(n === 4);
         // ac on turned the viewmodel off; P / F use 'ac stop', so give the hands back on the way to POV
         if (n === 1 && st.vmOff) { exec('r_drawviewmodel 1'); st.vmOff = false; }
-        mirv.events.cViewRenderSetupView.off(ID + '/sm');
-        if (want === undefined || obsMode() === want) return;
+        if (want === undefined || obsMode() === want || !v3Paused || st.recording || !mirv.isPlayingDemo()) return;
         const tick0 = mirv.getDemoTick();
         let frame = 0;
         mirv.events.cViewRenderSetupView.on(ID + '/sm', () => {
@@ -481,9 +505,11 @@
             if (frame === 40) { // super slow (host_framerate 1800) needs ~28 frames per tick: frozen 40 frames = paused
                 if (obsMode() === want || mirv.getDemoTick() !== tick0) { mirv.events.cViewRenderSetupView.off(ID + '/sm'); return; }
                 if (mirv.isDemoPaused()) { mirv.events.cViewRenderSetupView.off(ID + '/sm'); warn('demo paused (demo_pause): spec_mode ' + n + ' applies after resume'); return; }
+                if (!v3Paused || st.recording || !mirv.isPlayingDemo()) { cancelStep(); return; }
+                ownsStep = true;
                 exec('host_framerate 64'); // one frame = one tick
             } else if (frame === 41) {
-                exec('host_framerate 10000000');
+                finishStep();
             } else if (frame === 45) { // the observer mode shows up a frame or two after the tick
                 mirv.events.cViewRenderSetupView.off(ID + '/sm');
                 if (obsMode() !== want) warn('spec_mode ' + n + ' did not apply');
@@ -588,13 +614,13 @@
             const n = (a[1] || '').toLowerCase();
             if (!n) { warn('ac_preset save <name>'); return; }
             PRESETS[n] = { obj: cfg.obj, look: cfg.look, off: cfg.off.slice(), rot: cfg.rot.slice(), sPos: cfg.sPos, sRot: cfg.sRot, fov: cfg.fov, pmax: cfg.pmax };
-            presetCur = n; msg('saved preset ' + n + ' (until game restart; ac_print gives a line for v3_attach.cfg)'); return;
+            presetCur = n; msg('saved preset ' + n + ' (until game restart; ac_print gives a line for v3_attach_user.cfg)'); return;
         }
         let name = v;
         if (v === 'next' || v === 'prev') { const i = names.indexOf(presetCur); name = names[(i + (v === 'next' ? 1 : -1) + names.length) % names.length]; }
         if (applyPreset(name)) msg('preset ' + name + ' | ' + status());
     });
-    reg('ac_def', 'define a preset (used in v3_attach.cfg): ac_def <name> <obj> <look> <f r u> <pitch yaw roll> <smoothPos> <smoothRot> <fov> [pitchMax]', (a) => {
+    reg('ac_def', 'define a preset (used in v3_attach_user.cfg): ac_def <name> <obj> <look> <f r u> <pitch yaw roll> <smoothPos> <smoothRot> <fov> [pitchMax]', (a) => {
         if (a.length < 12) { warn('ac_def <name> <obj> <look> <f> <r> <u> <pitch> <yaw> <roll> <smoothPos> <smoothRot> <fov> [pitchMax]'); return; }
         const n = a.map((x, i) => i >= 3 ? num(x) : x);
         if (!OBJECTS.includes(n[1].toLowerCase()) || !LOOKS.includes(n[2].toLowerCase()) || n.slice(3, 12).some(x => x === null)) { warn('ac_def ' + a[0] + ': bad values'); return; }
@@ -602,7 +628,7 @@
     });
     reg('ac_print', 'print current settings as a preset line', () => {
         msg('ac_def mypreset ' + cfg.obj + ' ' + cfg.look + ' ' + cfg.off.map(n1).join(' ') + ' ' + cfg.rot.map(n1).join(' ') + ' ' + cfg.sPos + ' ' + cfg.sRot + ' ' + cfg.fov + ' ' + cfg.pmax +
-            '\n     (copy into v3_attach.cfg, rename "mypreset")\n  ' + status());
+            '\n     (copy into v3_attach_user.cfg, rename "mypreset")\n  ' + status());
     });
 
     // ---- free camera sensitivity, the same at any FPS and any playback speed ----
@@ -635,7 +661,7 @@
         sens.last = 0; sens.abs = 0; sens.k = 0; sens.m = 0;
     });
 
-    globalThis[ID] = { commands: cmds, st, sens }; // keep references, otherwise the commands get garbage collected (st: for debug probes)
+    globalThis[ID] = { commands: cmds, st, sens , finishStep, isV3Paused: () => v3Paused}; // keep references, otherwise the commands get garbage collected (st: for debug probes)
     // last expression = what mirv_script_load prints (otherwise it prints "undefined")
     '[ac] loaded. ac_list = players/objects, ac = on/off, h_att = help';
 }
