@@ -1403,7 +1403,7 @@ function Remove-Plugins([string]$csgo, $manifest) {
   # These names are produced at runtime by the installed CSS/BotController, not by ZIP extraction.
   # Preserve diagnostics and the CSS updater's marker; unknown files and junctions are never swept.
   $runtime = @(
-    @{ Relative='addons\counterstrikesharp\logs\.fd-probe'; Match='^(?:[^\\/]+\.log|log-(?:all|cssharp|FakeMimic|FakeDirector|FakeWallhack)\d{8}\.txt)$' }
+    @{ Relative='addons\counterstrikesharp\logs\.fd-probe'; Match='^(?:[^\\/]+\.log|log-(?:all|cssharp|FakeMimic|FakeDirector|FakeWallhack)\d{8}(?:_\d{3})?\.txt)$' }
     @{ Relative='addons\BotController\logs\.fd-probe'; Match='^BotController_\d{4}-\d{2}-\d{2}\.log$' }
     @{ Relative='addons\counterstrikesharp\gamedata\.fd-probe'; Match='^gamedata\.etag$' }
   )
