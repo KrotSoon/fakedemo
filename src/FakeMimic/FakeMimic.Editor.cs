@@ -27,26 +27,29 @@ public partial class FakeMimic
             var count = r.ReadInt32();
             if (count is < 0 or > 1024) return 0;
             var start = equipment.Count;
-            bool ambiguous = false, explicitM4A1S = false;
+            bool ambiguous = false;
             for (var i = 0; i < count; ++i)
             {
                 var name = r.ReadString();
-                if (name == "weapon_m4a1") ambiguous = true;
-                if (name == "weapon_m4a1_silencer") explicitM4A1S = true;
+                ambiguous |= Recording.IsLegacySharedClass(name);
                 if (!plainWeaponsOnly || SplitItem(name).Sub == null) equipment.Add(name);
             }
             var duration = Math.Max(0, r.ReadInt32());
-            // Only inspect the first fixed-size tick, and only for the ambiguous legacy rifle.
-            int firstDef = 0;
+            // Read only the first fixed-size tick when the equipment contains a shared class.
+            (string Shared, string Exact)? variant = null;
             if (duration > 0 && fileTickSize == tickSize && ambiguous &&
-                !explicitM4A1S && r.BaseStream.Length - r.BaseStream.Position >= tickSize)
+                r.BaseStream.Length - r.BaseStream.Position >= tickSize)
             {
                 Span<byte> first = stackalloc byte[tickSize];
                 r.BaseStream.ReadExactly(first);
-                firstDef = MemoryMarshal.Read<ReplayTick>(first).WeaponDefIndex;
+                variant = Recording.LegacyStartingVariant(MemoryMarshal.Read<ReplayTick>(first).WeaponDefIndex);
+                if (variant is { } v && equipment.IndexOf(v.Exact, start) >= 0) variant = null;
             }
             for (int i = start; i < equipment.Count; ++i)
-                equipment[i] = SplitItem(PlaybackWeapon(Recording.LegacyStartingWeapon(equipment[i], firstDef), primary, pistol)).Base;
+            {
+                var name = variant is { } v && equipment[i] == v.Shared ? v.Exact : equipment[i];
+                equipment[i] = SplitItem(PlaybackWeapon(name, primary, pistol)).Base;
+            }
             return duration;
         }
         catch (IOException) { return 0; }

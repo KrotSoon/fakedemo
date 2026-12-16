@@ -138,20 +138,28 @@ public class Recording
                     rec.StartingAmmo[r.ReadString()] = new(r.ReadInt32(), r.ReadInt32());
             else break;   // a section of a newer FakeMimic
         }
-        // FMR written by older versions saved only DesignerName. For this verified pair the
-        // engine calls both rifles weapon_m4a1; the first tick still records the exact ID.
-        if (rec.Ticks.Length > 0 && rec.Ticks[0].WeaponDefIndex == 60 &&
-            !rec.Weapons.Contains("weapon_m4a1_silencer") && rec.Weapons.IndexOf("weapon_m4a1") is >= 0 and var rifle)
+        // Older FMR saved only DesignerName. When the first tick proves the exact variant
+        // of a verified shared class, repair the starting item and its ammo in memory.
+        if (rec.Ticks.Length > 0 && LegacyStartingVariant(rec.Ticks[0].WeaponDefIndex) is { } variant &&
+            !rec.Weapons.Contains(variant.Exact) && rec.Weapons.IndexOf(variant.Shared) is >= 0 and var index)
         {
-            rec.Weapons[rifle] = LegacyStartingWeapon(rec.Weapons[rifle], 60);
-            if (rec.StartingAmmo.Remove("weapon_m4a1", out var ammo))
-                rec.StartingAmmo.TryAdd("weapon_m4a1_silencer", ammo);
+            rec.Weapons[index] = variant.Exact;
+            if (rec.StartingAmmo.Remove(variant.Shared, out var ammo))
+                rec.StartingAmmo.TryAdd(variant.Exact, ammo);
         }
         return rec;
     }
 
-    internal static string LegacyStartingWeapon(string item, int firstWeaponDef) =>
-        firstWeaponDef == 60 && item == "weapon_m4a1" ? "weapon_m4a1_silencer" : item;
+    internal static bool IsLegacySharedClass(string item) =>
+        item is "weapon_m4a1" or "weapon_hkp2000" or "weapon_deagle";
+
+    internal static (string Shared, string Exact)? LegacyStartingVariant(int firstWeaponDef) => firstWeaponDef switch
+    {
+        60 => ("weapon_m4a1", "weapon_m4a1_silencer"),
+        61 => ("weapon_hkp2000", "weapon_usp_silencer"),
+        64 => ("weapon_deagle", "weapon_revolver"),
+        _ => null,
+    };
 
     static SubtickMove[] ReadLegacySubticks(BinaryReader r)
     {
