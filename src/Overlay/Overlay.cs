@@ -40,7 +40,7 @@ class OverlayForm : Form
     readonly System.Collections.Generic.Dictionary<string, OverlayForm> _panels = new();
     string? _scene, _layout, _portraits;
     bool _blur = true;
-    bool _previewSizing;
+    bool _previewSizing, _scalePreviewActive;
     Point? _resizeOrigin;
     Rectangle? _anchor;
     OverlayForm? _requester;
@@ -66,6 +66,25 @@ class OverlayForm : Form
         if (_side?._ready == true) _side._web.CoreWebView2.PostWebMessageAsJson(json);
         foreach (var panel in _panels.Values)
             if (panel._ready) panel._web.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    void BroadcastScale(string json)
+    {
+        void Post(OverlayForm? form)
+        {
+            if (form is { _ready: true, _open: true, IsDisposed: false } && form._module != "settings")
+                form._web.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        Post(this);
+        Post(_side);
+        foreach (var panel in _panels.Values) Post(panel);
+    }
+
+    void CancelScalePreview()
+    {
+        if (!_scalePreviewActive) return;
+        _scalePreviewActive = false;
+        BroadcastScale("{\"cancelScale\":true}");
     }
 
     void Panel(string name, bool show, OverlayForm? origin = null)
@@ -419,6 +438,8 @@ class OverlayForm : Form
 
     void Dismiss()
     {
+        if (_module == "settings") _main?.CancelScalePreview();
+        else if (_main == null) _scalePreviewActive = false;
         foreach (var p in _panels.Values) p.Dismiss();
         if (_main == null) PublishPanels();
         _scene = _layout = null;
@@ -586,14 +607,15 @@ class OverlayForm : Form
             root.Panel(args[1], show, args[2] == "1" ? this : null);
             if (args[1] == "tools" && show) _nc.Send("fw_buttons");
         }
-        else if (_open && Regex.IsMatch(msg, @"^(?:previewScale|commitScale) (?:[6-9][0-9]|1[0-4][0-9]|150)$"))
+        else if (_open && _module == "settings" && _main is OverlayForm scaleRoot &&
+            Regex.IsMatch(msg, @"^(?:previewScale|commitScale) (?:[6-9][0-9]|1[0-4][0-9]|150)$"))
         {
-            var root = _main ?? this;
             var args = msg.Split(' ');
-            if (root != this && root._ready && root._open)
-                root._web.CoreWebView2.PostWebMessageAsJson("{\"" + args[0] + "\":" + args[1] + "}");
+            scaleRoot._scalePreviewActive = args[0] == "previewScale";
+            scaleRoot.BroadcastScale("{\"" + args[0] + "\":" + args[1] + "}");
         }
-        else if (_open && _main == null && !_previewSizing && Regex.IsMatch(msg, @"^previewBounds [0-9]{2,5} [0-9]{2,5}$"))
+        else if (msg == "cancelScale" && _module == "settings") _main?.CancelScalePreview();
+        else if (_open && _module != "settings" && _module != "notice" && !_previewSizing && Regex.IsMatch(msg, @"^previewBounds [0-9]{2,5} [0-9]{2,5}$"))
         {
             var args = msg.Split(' ');
             var dpi = DeviceDpi / 96.0;

@@ -630,32 +630,27 @@ function panelButton(text,name,cls="",before=null){
   b.setAttribute("aria-pressed",openedPanels.has(name));
   return b;
 }
-let scalePreviewFrame=0,pendingScale,scaleBroadcast=0,previewDrawingScale=null,previewEffect=null;
+let previewDrawingScale=null,previewEffect=null;
 function previewScale(value){
-  pendingScale=value;
-  if(scalePreviewFrame)return;
-  const apply=()=>{
-    scalePreviewFrame=0;
-    if(!screen||screen.closed||previewDrawingScale===pendingScale)return;
-    if(previewDrawingScale===null){
-      cancelAnimationFrame(scaleFrame);scaleFrame=0;titleEntrance?.cancel();
-      const native=zoom();
-      const margin=48*native;
-      send(`previewBounds ${Math.ceil(menu.offsetWidth*native*150/displayScale+margin)} ${Math.ceil(menu.offsetHeight*native*150/displayScale+margin)}`);
-      menu.style.transformOrigin="0 0";
-    }
-    const from=getComputedStyle(menu).transform;
-    const target=`scale(${pendingScale/displayScale})`;
-    previewEffect?.cancel();
-    menu.style.transform=target;
-    if(prefs.motion!==2&&!document.hidden)previewEffect=menu.animate([{transform:from},{transform:target}],{duration:85,easing:"linear"});
-    previewDrawingScale=pendingScale;
-  };
-  if(document.hidden)apply();else scalePreviewFrame=requestAnimationFrame(apply);
+  if(!screen||screen.closed||screen.panel==="settings"||previewDrawingScale===value)return;
+  // A covered WebView may not run requestAnimationFrame while a different panel owns the pointer.
+  // Submit the transform immediately; the browser still animates it on the compositor.
+  if(previewDrawingScale===null){
+    cancelAnimationFrame(scaleFrame);scaleFrame=0;titleEntrance?.cancel();
+    if(fitFrame)cancelAnimationFrame(fitFrame);fitFrame=0;
+    const native=zoom();
+    const margin=48*native;
+    send("previewBounds "+Math.ceil(menu.offsetWidth*native*150/displayScale+margin)+" "+Math.ceil(menu.offsetHeight*native*150/displayScale+margin));
+    menu.style.transformOrigin="0 0";
+  }
+  const from=getComputedStyle(menu).transform;
+  const target="scale("+value/displayScale+")";
+  previewEffect?.cancel();
+  menu.style.transform=target;
+  if(prefs.motion!==2&&!document.hidden)previewEffect=menu.animate([{transform:from},{transform:target}],{duration:85,easing:"linear"});
+  previewDrawingScale=value;
 }
 function finishScalePreview(value){
-  if(scalePreviewFrame)cancelAnimationFrame(scalePreviewFrame);
-  scalePreviewFrame=0;
   if(previewDrawingScale===null)return false;
   previewDrawingScale=null;previewEffect?.cancel();previewEffect=null;
   menu.style.transform="";menu.style.transformOrigin="";
@@ -795,13 +790,13 @@ function settings(root){
     r.oninput=()=>{
       n.textContent=r.value+"%";
       if(key!=="scale"){saveUI(key,+r.value);return;}
-      if(!scaleBroadcast)scaleBroadcast=requestAnimationFrame(()=>{
-        scaleBroadcast=0;if(r.isConnected)send("previewScale "+r.value);
-      });
+      if(r.isConnected)send("previewScale "+r.value);
+    };
+    if(key==="scale")r.onpointercancel=()=>{
+      r.value=prefs.scale;n.textContent=prefs.scale+"%";
+      send("cancelScale");
     };
     if(key==="scale")r.onchange=()=>{
-      if(scaleBroadcast)cancelAnimationFrame(scaleBroadcast);
-      scaleBroadcast=0;
       cancelAnimationFrame(scaleFrame);scaleFrame=0;
       displayScale=prefs.scale=+r.value;
       send("commitScale "+prefs.scale);
@@ -1437,7 +1432,8 @@ function render(m) {
   if(m.view!=="scene"||screen?.folder!==m.folder)detail=context="";
   if(opening && m.panel==="group") {scope=m.folder;selected.clear();read("selection",[]).forEach(n=>selected.add(n));}
   if(screen?.view) state(screen).top=contents.scrollTop;
-  if(previewDrawingScale!==null&&!m.closed&&(m.view!=="scene"||m.panel))finishScalePreview(prefs.scale);
+  if(previewDrawingScale!==null&&!m.closed&&screen&&
+    [m.view,m.panel,m.module].some((v,i)=>v!==[screen.view,screen.panel,screen.module][i]))finishScalePreview(prefs.scale);
   screen = m;
   const modernPrompt=!m.view&&(m.ask!=null||/^Delete .+\?$/.test(m.title||""));
   menu.classList.toggle("Editor",!!m.view||modernPrompt);
@@ -1553,7 +1549,13 @@ if (host) {
       return;
     }
     if(Number.isInteger(data.previewScale)){previewScale(data.previewScale);return;}
-    if(Number.isInteger(data.commitScale)){finishScalePreview(data.commitScale);return;}
+    if(data.cancelScale){finishScalePreview(prefs.scale);return;}
+    if(Number.isInteger(data.commitScale)){
+      const previous=prefs;
+      prefs={...prefs,scale:data.commitScale};
+      if(!finishScalePreview(prefs.scale))updateUI(previous);
+      return;
+    }
     if(data.sample!=null){
       const apply=sampleTarget;sampleTarget=null;
       if(data.sample==="error")toast("Не удалось получить кадр игры");
