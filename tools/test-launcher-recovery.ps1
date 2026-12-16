@@ -90,6 +90,7 @@ function Start-Cs2($s,[string[]]$a,[string]$hlae) {
       SetText (Join-Path $dir 'log-FakeMimic20261217.txt') 'CSS actual filename'
       $null = New-Item -ItemType Directory -Force (Join-Path $csgo 'addons\BotController\logs')
       SetText (Join-Path $csgo 'addons\BotController\logs\BotController_2026-12-17.log') 'BC actual filename'
+      $null = New-Item -ItemType Directory -Force (Join-Path $csgo 'addons\counterstrikesharp\gamedata')
       SetText (Join-Path $csgo 'addons\counterstrikesharp\gamedata\gamedata.etag') 'CSS updater marker'
       $null = New-Item -ItemType Directory -Force (Join-Path $csgo 'addons\metamod\empty\runtime')
     }
@@ -195,6 +196,7 @@ $result.configOnlyRestores=$true
 UseProfile 'runtime-files'
 InitAccounts 'runtime-files'
 $s=Game 'runtime-files';$script:scenario='runtime-files'
+SetText $KeysFile '{"fm_menu":"j"}'
 Remove-Item -LiteralPath (CustomPath $s) -Force
 Play $s
 Assert (-not (Test-Path -LiteralPath (CustomPath $s))) 'a CFG absent before Play must remain absent'
