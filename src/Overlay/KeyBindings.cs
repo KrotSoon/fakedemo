@@ -67,6 +67,39 @@ internal sealed class KeyBindings
         finally { System.IO.File.Delete(tmp); }
     }
 
+    sealed class LiveDelta
+    {
+        public string Id { get; set; } = "";
+        public bool On { get; set; }
+    }
+
+    sealed class LiveReceipt
+    {
+        public int Pid { get; set; }
+        public string Start { get; set; } = "";
+        public Dictionary<string, LiveDelta> Changes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    void RecordVerifiedMenu(Dictionary<string, string> expected, Dictionary<string, string> original)
+    {
+        var updates = expected.Where(p => (p.Value == "fm_menu") != (original[p.Key] == "fm_menu")).ToArray();
+        if (updates.Length == 0) return;
+        var games = System.Diagnostics.Process.GetProcessesByName("cs2");
+        try
+        {
+            if (games.Length != 1) throw new IOException("Cannot identify the CS2 session.");
+            var path = Path.Combine(Path.GetDirectoryName(File), "keys.runtime.json");
+            var start = games[0].StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            LiveReceipt? receipt = System.IO.File.Exists(path) ? json.Deserialize<LiveReceipt>(System.IO.File.ReadAllText(path)) : null;
+            if (receipt == null || receipt.Pid != games[0].Id || receipt.Start != start)
+                receipt = new LiveReceipt { Pid = games[0].Id, Start = start };
+            foreach (var update in updates)
+                receipt.Changes[update.Key.ToLowerInvariant()] = new LiveDelta { Id = Guid.NewGuid().ToString("N"), On = update.Value == "fm_menu" };
+            Write(path, Encoding.UTF8.GetBytes(json.Serialize(receipt)));
+        }
+        finally { foreach (var game in games) game.Dispose(); }
+    }
+
     // Both edits and launcher notifications run on the overlay UI thread.
     public bool Sync(Action<string> send, string? edit = null,
         Func<string[], Dictionary<string, string>>? readLive = null)
@@ -166,14 +199,7 @@ internal sealed class KeyBindings
                 attemptedLive = true;
                 foreach (var command in commands) send(command);
                 Verify(expected);
-                if (originalLive != null)
-                {
-                    var updates = expected.Where(p => (p.Value == "fm_menu") != (originalLive[p.Key] == "fm_menu"))
-                        .Select(p => BitConverter.ToString(Encoding.UTF8.GetBytes(p.Key)).Replace("-", "") +
-                            ":" + (p.Value == "fm_menu" ? "1" : "0"));
-                    var delta = string.Join(",", updates);
-                    if (delta.Length != 0) send("fm_cfg_menu_changed " + delta);
-                }
+                if (originalLive != null) RecordVerifiedMenu(expected, originalLive);
             }
             catch (Exception original)
             {

@@ -725,36 +725,43 @@ public partial class FakeMimic
     HashSet<string>? _cfgMenuKeys;
     const string CfgKey = @"\A(?:[a-z0-9.,/=\[\]\x27\x5c\x60-]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|MWHEEL(?:UP|DOWN)|INS|DEL|HOME|END|PGUP|PGDN|TAB|SPACE|ENTER|BACKSPACE|CAPSLOCK|PAUSE|SEMICOLON|(?:L|R)?(?:SHIFT|CTRL|ALT)|(?:UP|DOWN|LEFT|RIGHT)ARROW|KP_[A-Z0-9_]+)\z";
     static string[] CfgKeys(string keys) => keys.Split(", ", StringSplitOptions.RemoveEmptyEntries);
+    readonly Dictionary<string, string> _cfgAppliedReceipts = new(StringComparer.OrdinalIgnoreCase);
+    static string CfgProcessStart()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+    static readonly Lazy<string> CfgStart = new(CfgProcessStart);
+
     HashSet<string> OwnCfgMenuKeys()
     {
-        if (_cfgMenuKeys != null) return _cfgMenuKeys;
-        var checks = ReadCfgBindings();
-        _cfgMenuKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (checks.TryGetValue("_initial", out var initial)) _cfgMenuKeys.UnionWith(CfgKeys(initial.menu));
-        return _cfgMenuKeys;
-    }
-
-    [ConsoleCommand("fm_cfg_menu_changed", "Synchronize verified overlay menu assignments")]
-    public void CmdCfgMenuChanged(CCSPlayerController? caller, CommandInfo cmd)
-    {
-        if (caller != null && (!caller.IsValid || caller.IsBot || caller.Slot != LocalHuman()?.Slot)) return;
-        var list = cmd.ArgByIndex(1);
-        if (string.IsNullOrEmpty(list) || list.Length > 256) return;
-        var updates = new List<(string Key, bool On)>();
-        foreach (var item in list.Split(','))
+        if (_cfgMenuKeys == null)
         {
-            var a = item.Split(':');
-            if (a.Length != 2 || a[0].Length is < 2 or > 32 || a[1] is not ("1" or "0")) return;
-            string key;
-            try { key = System.Text.Encoding.UTF8.GetString(Convert.FromHexString(a[0])); }
-            catch (FormatException) { return; }
-            if (!System.Text.RegularExpressions.Regex.IsMatch(key, CfgKey, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
-            updates.Add((key, a[1] == "1"));
+            var checks = ReadCfgBindings();
+            _cfgAppliedReceipts.Clear();
+            _cfgMenuKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (checks.TryGetValue("_initial", out var initial)) _cfgMenuKeys.UnionWith(CfgKeys(initial.menu));
         }
-        var current = OwnCfgMenuKeys();
-        foreach (var (key, on) in updates)
-            if (on) current.Add(key); else current.Remove(key);
-        Server.PrintToConsole("FD_CFG_BINDINGS_SYNC " + list);
+        try
+        {
+            string receipt = Path.Combine(FakeDemoPaths.Root, "keys.runtime.json");
+            if (!File.Exists(receipt)) return _cfgMenuKeys;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(receipt));
+            var obj = doc.RootElement;
+            if (obj.GetProperty("Pid").GetInt32() != Environment.ProcessId || obj.GetProperty("Start").GetString() != CfgStart.Value)
+                return _cfgMenuKeys;
+            foreach (var entry in obj.GetProperty("Changes").EnumerateObject())
+            {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(entry.Name, CfgKey, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
+                if (entry.Value.GetProperty("Id").GetString() is not { } id || _cfgAppliedReceipts.GetValueOrDefault(entry.Name) == id) continue;
+                if (entry.Value.GetProperty("On").GetBoolean()) _cfgMenuKeys.Add(entry.Name);
+                else _cfgMenuKeys.Remove(entry.Name);
+                _cfgAppliedReceipts[entry.Name] = id;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+            or InvalidOperationException or KeyNotFoundException or FormatException) { }
+        return _cfgMenuKeys;
     }
 
     static string CfgStatus(CfgBindingCheck? check, HashSet<string> current)
@@ -771,11 +778,12 @@ public partial class FakeMimic
     {
         var checks = ReadCfgBindings();
         var entries = new List<MenuItem>();
+        var activeKeys = OwnCfgMenuKeys();
         foreach (var c in OwnCfgs().Where(c => System.Text.RegularExpressions.Regex.IsMatch(c, @"\A(?:auto/)?[A-Za-z0-9_-]+\z")))
         {
             var auto = c.StartsWith("auto/", StringComparison.Ordinal);
             checks.TryGetValue(c, out var check);
-            var state = CfgStatus(check, OwnCfgMenuKeys());
+            var state = CfgStatus(check, activeKeys);
             var marker = state == "repair" || state == "unknown" || state == ""
                 ? (auto && check?.autoSkipped == true ? "cfg-auto-held" : "cfg-check")
                 : (auto ? "auto" : "cfg");
