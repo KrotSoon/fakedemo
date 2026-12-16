@@ -340,6 +340,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
     <StackPanel>
       <DockPanel x:Name="Header" Margin="2,0,0,14" Background="Transparent">
         <Button x:Name="BtnClose" DockPanel.Dock="Right" Style="{StaticResource Tool}" Content="&#x2715;" ToolTip="Закрыть (Esc)"/>
+        <Button x:Name="BtnMinimize" DockPanel.Dock="Right" Style="{StaticResource Tool}" Content="&#x2212;" ToolTip="Свернуть" AutomationProperties.Name="Свернуть"/>
         <Button x:Name="BtnGear" DockPanel.Dock="Right" Style="{StaticResource Tool}" Content="&#x2699;" ToolTip="Настройки"/>
         <StackPanel>
           <TextBlock x:Name="Brand" Foreground="{StaticResource Gold}" FontSize="11" FontWeight="Bold"/>
@@ -667,6 +668,7 @@ $gold = $win.Resources["Gold"]
 $script:s = Load-Settings
 $script:accounts = @(try { Steam-Accounts } catch { })
 $script:proc = $null        # running 'fakedemo.ps1 play'
+$script:minimizeAfterLaunchUntil = $null
 $script:updProc = $null     # running 'fakedemo.ps1 update'
 $script:update = $null      # newer release found by the background check
 $script:loading = $true     # controls are being filled: their change events are not user choices
@@ -1060,10 +1062,12 @@ function Load-Takes {
       # the first logs had a verdict instead of stars (FakeDirector turns them the same way)
       if (-not $r.Stars) { $r.Stars = if ($r.Best) { 5 } else { switch ($r.Verdict) { "good" { 4 } "ok" { 3 } "bad" { 1 } default { 0 } } } }
       $file = if ($csgo) { Join-Path $csgo "$($r.Demo).dem" } else { "" }
-      $exists = $file -and (Test-Path $file)
+      # FileInfo caches the stat used by Exists; avoid two PowerShell provider calls per take.
+      $info = if ($file) { [IO.FileInfo]::new($file) } else { $null }
+      $exists = ($null -ne $info -and $info.Exists)
       [pscustomobject]@{
         Rec = $r; Map = $j.Directory.Parent.Name; Folder = $j.Directory.Name; Json = $j.FullName
-        File = $file; Exists = $exists; Size = $(if ($exists) { (Get-Item $file).Length } else { 0 })
+        File = $file; Exists = $exists; Size = $(if ($exists) { $info.Length } else { 0 })
         When = $(try { [datetime]$r.Started } catch { Get-Date 0 })
       }
     }
@@ -1433,8 +1437,9 @@ function Set-Key($b, [string]$key) {
     $msg += ". Снята с «$($o.Text)»"
   }
   $b.Key = $key
-  Save-KeyBinds $script:binds
-  if (Cs2-Running) { $msg += ". В игре — после следующего «Играть»" }
+  try { Save-KeyBinds $script:binds $b }
+  catch { $msg = "Не удалось сохранить клавиши: $($_.Exception.Message)" }
+  $script:binds = @(Key-Binds)
   (El "KyMsg").Text = $msg
   $off = (El "KyScroll").VerticalOffset
   Fill-Keys
@@ -1452,18 +1457,81 @@ function Show-Line([string]$m, [string]$color) {
 function Show-Error([string]$m) { Show-Line $m "#FF8170" }
 function Show-Info([string]$m) { Show-Line $m "#80FFFFFF" }
 
-function Complete-ReportArchive {
-  $job = $script:reportArchive
-  if (-not $job -or $job.State -in "NotStarted", "Running") { return }
-  $script:reportArchive = $null
+# Report worker lives in a separate in-process runspace; no UI or environment mutation there.
+function New-ReportArchiveWorker([string]$entry, $settings) {
+  $snapshot = @{}
+  foreach ($p in $settings.PSObject.Properties) { $snapshot[$p.Name] = $p.Value }
+  $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
   try {
-    $zip = Receive-Job -Job $job -ErrorAction Stop
-    if ($job.State -ne "Completed" -or -not $zip) { throw "Сбор отчёта прерван" }
+    $rs.ApartmentState = 'MTA'
+    $rs.ThreadOptions = 'ReuseThread'
+    $rs.OpenAsync()
+    @{ Runspace = $rs; Entry = $entry; Settings = [pscustomobject]$snapshot; Pipe = $null; Pending = $null }
+  } catch {
+    $rs.Dispose()
+    throw
+  }
+}
+
+function Start-ReportArchivePipeline($worker) {
+  $worker.Pipe = [PowerShell]::Create()
+  $worker.Pipe.Runspace = $worker.Runspace
+  [void]$worker.Pipe.AddScript({
+    param($entry, $settings)
+    $ErrorActionPreference = 'Stop'
+    . $entry
+    Make-Report $settings
+  }).AddArgument($worker.Entry).AddArgument($worker.Settings)
+  $worker.Pending = $worker.Pipe.BeginInvoke()
+}
+
+function Receive-ReportArchive($worker, [switch]$Wait) {
+  if (-not $worker.Pending) {
+    if ($Wait) {
+      while ($worker.Runspace.RunspaceStateInfo.State -eq 'Opening') {
+        [Threading.Thread]::Sleep(15)
+      }
+    }
+    $state = $worker.Runspace.RunspaceStateInfo
+    if ($state.State -eq 'Opening') { return }
+    if ($state.State -ne 'Opened') {
+      if ($state.Reason) { throw $state.Reason }
+      throw "Report runspace did not open: $($state.State)"
+    }
+    Start-ReportArchivePipeline $worker
+  }
+  if (-not $Wait -and -not $worker.Pending.IsCompleted) { return }
+  $out = @($worker.Pipe.EndInvoke($worker.Pending))
+  if ($worker.Pipe.Streams.Error.Count) { throw $worker.Pipe.Streams.Error[0] }
+  if ($out.Count -ne 1 -or -not (Test-Path -LiteralPath ([string]$out[0]) -PathType Leaf)) {
+    throw "Сбор отчёта прерван"
+  }
+  [string]$out[0]
+}
+
+function Close-ReportArchiveWorker($worker) {
+  try { if ($worker.Pipe) { $worker.Pipe.Dispose() } }
+  finally { if ($worker.Runspace) { $worker.Runspace.Dispose() } }
+}
+
+function Complete-ReportArchive {
+  $worker = $script:reportArchive
+  if (-not $worker) { return }
+  $finished = $true
+  try {
+    $zip = Receive-ReportArchive $worker
+    if (-not $zip) { $finished = $false; return }
   } catch {
     Show-Error "Отчёт не собран: $($_.Exception.Message)"
     (El "BtnReport").IsEnabled = $true
     return
-  } finally { Remove-Job -Job $job }
+  } finally {
+    if ($finished) {
+      $script:reportTimer.Stop()
+      $script:reportArchive = $null
+      Close-ReportArchiveWorker $worker
+    }
+  }
   try {
     if ($script:reportEndpoint) {
       $prompt = "Полный архив сохранён на рабочем столе.`n`nОтправить в папку разработчика на Google Диске версии программы и последние события лаунчера? Дампы, настройки и полные журналы останутся в локальном архиве."
@@ -1513,6 +1581,7 @@ function Start-Play {
   Save-Settings $script:s
   if (Test-Path $LogFile) { try { Remove-Item $LogFile } catch { try { [IO.File]::WriteAllText($LogFile, "") } catch { } } }
   $script:proc = Run-Hidden "play"
+  $script:minimizeAfterLaunchUntil = [DateTime]::UtcNow.AddSeconds(90)
   Refresh
 }
 
@@ -1562,6 +1631,16 @@ function Refresh {
     $play.IsEnabled = $false; return
   }
   $playing = Playing
+  if ($script:minimizeAfterLaunchUntil) {
+    if ([DateTime]::UtcNow -gt $script:minimizeAfterLaunchUntil -or
+        ($script:proc -and $script:proc.HasExited -and $script:proc.ExitCode -ne 0)) {
+      $script:minimizeAfterLaunchUntil = $null
+    } elseif ($st.Cs2Running) {
+      # Consume once so a user who restores the launcher can keep it open.
+      $script:minimizeAfterLaunchUntil = $null
+      $win.WindowState = "Minimized"
+    }
+  }
   $play.IsEnabled = -not $playing -and -not $st.Cs2Running
   (El "PlayText").Text = if ($playing) { "Идёт сессия" } elseif ($st.Cs2Running) { "CS2 уже запущена" } else { "Играть" }
   $off.Visibility = $(if ($st.PluginsOn -and -not $playing -and -not $st.Cs2Running) { "Visible" } else { "Collapsed" })
@@ -1604,6 +1683,7 @@ function Refresh {
 # handle their own clicks, so this only gets what nobody took); DragMove throws if the button is already up
 (El "Panel").Add_MouseLeftButtonDown({ try { $win.DragMove() } catch { } })
 (El "BtnClose").Add_Click({ $win.Close() })
+(El "BtnMinimize").Add_Click({ $win.WindowState = "Minimized" })
 (El "BtnGear").Add_Click({ Show-Screen $(if ((Screen) -eq "settings") { "main" } else { "settings" }) })
 (El "BtnPickBack").Add_Click({ Show-Screen "main" })
 (El "BtnWorkshop").Add_Click({ Start-Process "steam://openurl/https://steamcommunity.com/app/730/workshop/" })
@@ -1627,7 +1707,7 @@ function Refresh {
 (El "BtnKyBack").Add_Click({ $script:capture = $null; Show-Screen "settings" })
 (El "BtnKyReset").Add_Click({
   if ([Windows.MessageBox]::Show($win, "Вернуть все клавиши fake-режима по умолчанию?", "Клавиши", "YesNo", "Question") -ne "Yes") { return }
-  if (Test-Path $KeysFile) { Remove-Item $KeysFile }
+  try { Save-KeyBinds $KeyActions } catch { (El "KyMsg").Text = $_.Exception.Message; return }
   $script:binds = @(Key-Binds); $script:capture = $null
   Fill-Keys
   (El "KyMsg").Text = "Все клавиши по умолчанию"
@@ -1649,11 +1729,8 @@ foreach ($n in "TkNew", "TkStars", "TkAll", "TkTop", "TkNone", "TkGone") {
 (El "BtnReport").Add_Click({
   if ($script:reportArchive -or $script:reportUpload) { return }
   try {
-    $script:reportArchive = Start-Job -ScriptBlock {
-      param($entry, $settings)
-      . $entry
-      Make-Report $settings
-    } -ArgumentList (Join-Path $here "fakedemo.ps1"), $script:s
+    $script:reportArchive = New-ReportArchiveWorker (Join-Path $here "fakedemo.ps1") $script:s
+    $script:reportTimer.Start()
     (El "BtnReport").IsEnabled = $false
     Show-Info "Собираю отчёт…"
   } catch { Show-Error "Отчёт не собран: $($_.Exception.Message)" }
@@ -1830,11 +1907,14 @@ $script:prevTimer.Add_Tick({
   } catch { }
 })
 
+$script:reportTimer = New-Object Windows.Threading.DispatcherTimer
+$script:reportTimer.Interval = [TimeSpan]::FromMilliseconds(25)
+$script:reportTimer.Add_Tick({ Complete-ReportArchive })
+
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(1000)
 $timer.Add_Tick({
   try { Refresh } catch { Show-Error $_.Exception.Message }
-  Complete-ReportArchive
   Complete-ReportUpload
 })
 $timer.Start()
@@ -1868,9 +1948,11 @@ if ($env:FAKEDEMO_SNAPSHOT) {
 
 [void]$win.ShowDialog()
 $timer.Stop()
+$script:reportTimer.Stop()
 if ($script:reportArchive) {
-  Wait-Job -Job $script:reportArchive | Out-Null
-  Remove-Job -Job $script:reportArchive
+  try { Receive-ReportArchive $script:reportArchive -Wait | Out-Null }
+  catch { }   # the window is already closed; do not prompt or attempt upload
+  finally { Close-ReportArchiveWorker $script:reportArchive }
 }
 if ($script:reportUpload) {
   $script:reportUpload.Client.Dispose()

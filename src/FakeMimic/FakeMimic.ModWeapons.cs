@@ -48,7 +48,13 @@ public partial class FakeMimic
             // the model tells the subclass (VData.Name is the base class's name in a subclass too)
             var v = w!.As<CCSWeaponBase>().VData;
             var model = w.CBodyComponent?.SceneNode?.GetSkeletonInstance()?.ModelState.ModelName ?? "?";
-            cmd.ReplyToCommand($"[FM] {w.DesignerName} slot {v?.GearSlot} model {model}{(ws.ActiveWeapon.Value?.Handle == w.Handle ? " (in hand)" : "")}");
+            var stock = "";
+            if (v?.GearSlot == gear_slot_t.GEAR_SLOT_GRENADES)
+            {
+                var ammoType = (int)v.PrimaryAmmoType;
+                if ((uint)ammoType < (uint)ws.Ammo.Length) stock = $" ammo={ws.Ammo[ammoType]}";
+            }
+            cmd.ReplyToCommand($"[FM] {w.DesignerName} slot {v?.GearSlot} model {model}{stock}{(ws.ActiveWeapon.Value?.Handle == w.Handle ? " (in hand)" : "")}");
         }
     }
 
@@ -157,7 +163,7 @@ public partial class FakeMimic
         Show(p, new Menu("Mod weapons", cats.Select(c => new MenuItem($"{c} ›", pl => ModCategoryMenu(pl, c, 0))
         {
             Value = _modWeapons.Count(w => w.Category == c).ToString(),
-        }).ToList(), Back: ModulesMenu));
+        }).ToList(), Back: BackFromModule));
     }
 
     void ModCategoryMenu(CCSPlayerController p, string category, int page)

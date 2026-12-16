@@ -189,6 +189,7 @@ public enum ApiRowKind { Button, Toggle, BigToggle, Choice, Colors, Primary, Inf
 /// A screen shown again with the same title from one of its own rows is updated without the entrance.
 public record ApiMenuItem(string Text, Action<CCSPlayerController> Pick, bool Accent = false)
 {
+    public string? Bind { get; init; }
     public ApiRowKind Kind { get; init; }
     public bool Nested { get; init; }
     public bool Divider { get; init; }
@@ -231,7 +232,12 @@ public interface IFakeMimicApi
     const string Capability = "fakemimic:api";
 
     /// Bumped on every change of this contract; add-ons compare it with the one they were built with.
-    const int CurrentVersion = 10;
+    const int CurrentVersion = 11;
+
+    // The first list remains usable by Panorama and digit binds, including after overlay loss.
+    bool DesktopAvailable { get; }
+    void ShowDesktop(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> hud,
+        Action<CCSPlayerController> back, string view, IReadOnlyList<ApiMenuItem> desktop);
 
     /// CurrentVersion of the FakeMimic that is loaded.
     int Version { get; }

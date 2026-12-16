@@ -45,7 +45,7 @@ $UserCfgDir = Join-Path $Data "configs"
 $KeysFile = Join-Path $Data "keys.json"
 
 # Every action that has a key in fake mode: the command, the default key ("" = none), the launcher's text,
-# the line in fdhelp. Keys chosen in the launcher are kept in keys.json (only the changed ones), so a new
+# the line in fdhelp. Save explicit choices (including empty keys) in keys.json, so a new
 # version keeps them; fd_user.cfg and fd_help.cfg get their key lines from here when the configs go in.
 $KeyActions = @(
   @{ Cmd = "fm_menu";         Key = "h";         Group = "Меню и запись"; Text = "Меню FakeMimic (H-меню)";               Help = "FakeMimic menu (needs plugins)" }
@@ -75,6 +75,15 @@ $KeyActions = @(
   @{ Cmd = "fd_slow";         Key = "MOUSE5";    Group = "Камера и время"; Text = "Замедление x0.5 / x1";                Help = "speed x0.5 / x1" }
   @{ Cmd = "fd_cam";          Key = "RSHIFT";    Group = "Камера и время"; Text = "Камера: сзади / лицо / от первого лица"; Help = "3rd person behind / face / 1st person" }
   @{ Cmd = "fd_maya";         Key = "ENTER";     Group = "Камера и время"; Text = "Maya-режим (мышь крутит модель)";     Help = "maya mode in 3rd person" }
+  @{ Cmd = "fm_open folders"; Key = ""; Group = "Разделы меню"; Text = "Папки"; Help = "folders" }
+  @{ Cmd = "fm_open movements"; Key = ""; Group = "Разделы меню"; Text = "Мувменты"; Help = "movements" }
+  @{ Cmd = "fm_open modules"; Key = ""; Group = "Разделы меню"; Text = "Модули"; Help = "modules" }
+  @{ Cmd = "fm_open configs"; Key = ""; Group = "Разделы меню"; Text = "Конфиги"; Help = "configs" }
+  @{ Cmd = "fm_open skins"; Key = ""; Group = "Разделы меню"; Text = "Скины"; Help = "skins" }
+  @{ Cmd = "fm_open mods"; Key = ""; Group = "Разделы меню"; Text = "Оружие из модов"; Help = "mod weapons" }
+  @{ Cmd = "fm_open demos"; Key = ""; Group = "Разделы меню"; Text = "Демки"; Help = "demos" }
+  @{ Cmd = "fm_open wallhack"; Key = ""; Group = "Разделы меню"; Text = "Настройки Wallhack"; Help = "wallhack settings" }
+  @{ Cmd = "fm_collisions"; Key = ""; Group = "Разделы меню"; Text = "Переключить столкновения"; Help = "toggle collisions" }
 )
 
 # the actions with the keys in use now: the default, or the one chosen in the launcher ("" = no key)
@@ -90,14 +99,30 @@ function Key-Binds {
   }
 }
 
-function Save-KeyBinds($binds) {
-  $o = [ordered]@{}
-  foreach ($b in $binds) {
-    $def = ($KeyActions | Where-Object { $_.Cmd -eq $b.Cmd }).Key
-    if ($b.Key -ne $def) { $o[$b.Cmd] = $b.Key }
+function Save-KeyBinds($binds, $edit = $null) {
+  $gate = New-Object Threading.Mutex($false, 'Local\FakeDemo.KeyBinds')
+  try {
+    try { $locked = $gate.WaitOne(3000) } catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) { throw "keys.json is busy" }
+    $o = [ordered]@{}
+    if (Test-Path $KeysFile) {
+      (Get-Content $KeysFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $o[$_.Name] = [string]$_.Value }
+    }
+    # A launcher page may predate a change in the overlay. Merge only the edited command.
+    if ($edit) {
+      $binds = @(Key-Binds)
+      foreach ($b in $binds) {
+        if ($b.Cmd -eq $edit.Cmd) { $b.Key = $edit.Key }
+        elseif ($edit.Key -and $b.Key -eq $edit.Key) { $b.Key = "" }
+      }
+    }
+    foreach ($b in $binds) { $o[$b.Cmd] = [string]$b.Key }
+    New-Item -ItemType Directory -Force $Data | Out-Null
+    Write-Whole $KeysFile (ConvertTo-Json $o)
+  } finally {
+    if ($locked) { $gate.ReleaseMutex() }
+    $gate.Dispose()
   }
-  New-Item -ItemType Directory -Force $Data | Out-Null
-  Write-Whole $KeysFile (ConvertTo-Json $o)
 }
 
 # every key fake mode binds: the actions' and the menu digits
@@ -312,6 +337,156 @@ function Ensure-UserCfgDir {
   }
 }
 
+
+# Static preflight of the staged CFG copies. It does not execute game commands.
+function Split-FdCfgCommands([string]$text) {
+  $quoted = $false
+  $start = 0
+  for ($i = 0; $i -lt $text.Length; $i++) {
+    $ch = $text[$i]
+    if ($ch -eq '"' -and ($i -eq 0 -or $text[$i - 1] -ne '\')) { $quoted = -not $quoted }
+    if ($quoted) { continue }
+    if ($ch -eq '/' -and $i + 1 -lt $text.Length -and $text[$i + 1] -eq '/') {
+      $text.Substring($start, $i - $start).Trim()
+      while ($i -lt $text.Length -and $text[$i] -ne [char]10) { $i++ }
+      $start = $i + 1
+    } elseif ($ch -eq ';' -or $ch -eq [char]10) {
+      $text.Substring($start, $i - $start).Trim()
+      $start = $i + 1
+    }
+  }
+  if ($quoted) { throw "unterminated quoted command" }
+  if ($start -lt $text.Length) { $text.Substring($start).Trim() }
+}
+
+# Restrict recognized recovery and menu keys to known CS2 key names; never interpolate arbitrary CFG text.
+$FdMenuKeyPattern = '^(?:[a-z0-9.,/\[\]\x60-]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|MWHEEL(?:UP|DOWN)|INS|DEL|HOME|END|PGUP|PGDN|TAB|SPACE|ENTER|BACKSPACE|CAPSLOCK|(?:L|R)?(?:SHIFT|CTRL|ALT)|(?:UP|DOWN|LEFT|RIGHT)ARROW|KP_[A-Z0-9_]+)$'
+
+function Read-FdCfgEffect([string]$name, $files, $aliases, $knownAliases, $changes, $walk) {
+  if (-not $files.ContainsKey($name)) { throw "external or missing exec: $name" }
+  if ($walk.Stack.ContainsKey($name) -or $walk.Stack.Count -ge 16) { throw "recursive or deep exec: $name" }
+  $walk.Stack[$name] = $true
+  try {
+    Add-FdCfgCommands $files[$name] $files $aliases $knownAliases $changes $walk 0
+  } finally { $walk.Stack.Remove($name) }
+}
+
+function Add-FdCfgCommands([string]$text, $files, $aliases, $knownAliases, $changes, $walk, [int]$depth) {
+  if ($depth -ge 16) { throw "recursive or deep alias" }
+  foreach ($line in (Split-FdCfgCommands $text)) {
+    if (-not $line) { continue }
+    $walk.Count++
+    if ($walk.Count -gt 10000) { throw "too many expanded commands" }
+    if ($line -match '^alias\s+"?([A-Za-z0-9_+-]+)"?\s+"(.*)"$') {
+      $aliases[$Matches[1]] = $Matches[2]
+    } elseif ($line -match '^exec(?:ifexists)?\s+"?([A-Za-z0-9_/-]+)(?:\.cfg)?"?$') {
+      Read-FdCfgEffect ($Matches[1] -replace '^fdc/', '') $files $aliases $knownAliases $changes $walk
+    } elseif ($line -match '^(?:unbindall|exec(?:ifexists|async)?|bindtoggle|key_updatelayout|key_binddefaults|host_readconfig)(?:\s|$)') {
+      throw "unverified binding command: $($line.Split(' ')[0])"
+    } elseif ($line -match '^bind\s+(?:"([^"]+)"|(\S+))\s+(.+)$') {
+      $key = $Matches[1] + $Matches[2]; $action = $Matches[3].Trim().Trim('"').Trim()
+      $isMenu = $action -eq 'fm_menu'
+      if ($isMenu -and $key -notmatch $FdMenuKeyPattern) { throw "unrecognized menu key: $key" }
+      if ($key -in 'ESC','ESCAPE' -and $action -notin 'cancelselect','gameui_activate') { throw 'would replace Escape' }
+      $changes[$key] = $isMenu
+    } elseif ($line -match '^unbind\s+(?:"([^"]+)"|(\S+))$') {
+      $key = $Matches[1] + $Matches[2]
+      if ($key -in 'ESC','ESCAPE') { throw 'would remove Escape' }
+      $changes[$key] = $false
+    } elseif ($line -match '^([A-Za-z0-9_+-]+)(?:\s|$)') {
+      $alias = $Matches[1]
+      if ($aliases.ContainsKey($alias)) {
+        Add-FdCfgCommands $aliases[$alias] $files $aliases $knownAliases $changes $walk ($depth + 1)
+      } elseif ($knownAliases.ContainsKey($alias)) {
+        throw "alias depends on a different cfg: $alias"
+      }
+    }
+  }
+}
+
+function Write-FdCfgPreflight([string]$dst, [string[]]$run) {
+  $files = @{}; $knownAliases = @{}; $possible = @{}
+  $menuKey = [string](@(Key-Binds | Where-Object Cmd -eq 'fm_menu' | Select-Object -First 1).Key)
+  if ($menuKey -notmatch $FdMenuKeyPattern) { $menuKey = 'h' }   # only used as an explicit recovery suggestion
+  $possible[$menuKey] = $true
+  foreach ($f in (Get-ChildItem -LiteralPath $dst -Filter *.cfg -File -Recurse)) {
+    $key = ($f.FullName.Substring($dst.Length + 1) -replace '\\','/') -replace '\.cfg$',''
+    $text = [IO.File]::ReadAllText($f.FullName)
+    $files[$key] = $text
+    foreach ($m in [regex]::Matches($text, '(?im)^\s*alias\s+"?([A-Za-z0-9_+-]+)')) { $knownAliases[$m.Groups[1].Value] = $true }
+  }
+  $effects = @{}
+  foreach ($name in $files.Keys) {
+    $changes = @{}; $reason = ''
+    try {
+      Read-FdCfgEffect $name $files @{} $knownAliases $changes @{ Stack = @{}; Count = 0 }
+      foreach ($key in $changes.Keys) { if ($changes[$key]) { $possible[$key] = $true } }
+    } catch { $reason = $_.Exception.Message }
+    $effects[$name] = @{ Changes = $changes; Reason = $reason }
+  }
+
+  $report = [ordered]@{}; $autoKeys = @{}; $autoKeys[$menuKey] = $true
+  $allowed = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($name in ($files.Keys | Sort-Object)) {
+    $effect = $effects[$name]; $changes = $effect.Changes
+    $menu = @($changes.Keys | Where-Object { $changes[$_] } | Sort-Object)
+    $lost = @($possible.Keys | Where-Object { $changes.ContainsKey($_) -and -not $changes[$_] } | Sort-Object)
+    $status = if ($effect.Reason) { 'unknown' } elseif ($lost.Count -and -not $menu.Count) { 'repair' } else { 'ok' }
+    $report[$name] = [ordered]@{
+      status = $status; reason = $effect.Reason; removed = ($lost -join ', '); menu = ($menu -join ', ')
+      recovery = $menuKey; autoSkipped = $false
+    }
+  }
+  foreach ($command in $run) {
+    $name = $command.Substring('exec fdc/'.Length)
+    $effect = $effects[$name]
+    $after = $autoKeys.Clone()
+    foreach ($k in $effect.Changes.Keys) {
+      if ($effect.Changes[$k]) { $after[$k] = $true } else { $after.Remove($k) }
+    }
+    if ($effect.Reason -or -not $after.Count) { $report[$name].autoSkipped = $true; continue }
+    $autoKeys = $after
+    $allowed.Add($command)
+  }
+  # Deferred exec in a bind/alias must not re-enter a held CFG without review.
+  # Work only on generated copies; keep all other commands in the binding intact.
+  foreach ($name in $files.Keys) {
+    $text = $files[$name]
+    $routed = $text
+    if ($text -match '(?i)\bexec(?:ifexists)?[ \t]+fdc/') {
+      # Each match is one whole command outside quotes, an inline comment, or
+      # a separator. Preserve all bytes except the guarded subcommand text.
+      $routed = [regex]::Replace($text, '(?m)//[^\r\n]*|[;\r\n]|(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|/(?!/)|[^/;"\r\n])+', {
+        param($segment)
+        [regex]::Replace($segment.Value, '(?i)^([ \t]*(?:bind|alias)[ \t]+(?:"[^"\r\n]+"|[^\s"]+)[ \t]+")((?:\\.|[^"\\\r\n])*)(")', {
+          param($line)
+          $body = [regex]::Replace($line.Groups[2].Value, '(?i)(^|;)([ \t]*)exec(?:ifexists)?[ \t]+fdc/((?:auto/)?[A-Za-z0-9_-]+)(?=[ \t]*(?:;|$))', {
+            param($call)
+            $target = $call.Groups[3].Value.ToLowerInvariant()
+            $entry = $report[$target]
+            if ($entry -and $entry.status -ne 'ok') { return "$($call.Groups[1].Value)$($call.Groups[2].Value)fm_cfg_review $target" }
+            $call.Value
+          })
+          $line.Groups[1].Value + $body + $line.Groups[3].Value
+        })
+      })
+    }
+    if ($routed -cne $text) {
+      [IO.File]::WriteAllText((Join-Path $dst "$name.cfg"), $routed, (New-Object Text.UTF8Encoding $false))
+    }
+    if ($report[$name].status -eq 'repair') {
+      # A command sent next to exec may run before the queued CFG. Keep the
+      # recovery bind as the last command inside the confirmed CFG itself.
+      $recover = Join-Path $dst "__fd_recover/$name.cfg"
+      [void][IO.Directory]::CreateDirectory((Split-Path -Parent $recover))
+      $last = 'bind "{0}" "fm_menu"' -f $report[$name].recovery
+      [IO.File]::WriteAllText($recover, $routed + [Environment]::NewLine + $last + [Environment]::NewLine, (New-Object Text.UTF8Encoding $false))
+    }
+  }
+  [IO.File]::WriteAllText((Join-Path $dst '_fakedemo-bindings.json'), (ConvertTo-Json -InputObject $report -Depth 5), (New-Object Text.UTF8Encoding $false))
+  $allowed.ToArray()
+}
+
 function Install-UserCfgs([string]$cfg) {
   Ensure-UserCfgDir
   Install-OwnCfgDir $UserCfgDir $cfg "fdc" $UserCfgBad "fd_own.cfg"
@@ -402,6 +577,7 @@ function Install-OwnCfgDir([string]$src, [string]$cfg, [string]$sub, [string]$ba
     # echo without quotes (the game prints them): nothing in the line may end the command
     "echo - exec $sub/$n$(if ($n -ne $_.F.BaseName) { "   ($($_.F.BaseName -replace '[";]', ''))" })" })
   if ($sub -eq "fdh" -and $by.Count) { $run += @("echo [FakeDemo] your HLAE configs:") + $by }
+  if ($sub -eq "fdc") { $run = @(Write-FdCfgPreflight $dst ([string[]]$run)) }
   [IO.File]::WriteAllLines((Join-Path $cfg $runFile), [string[]](@("// $runFile - generated by FakeDemo: your configs from $(Split-Path $src -Leaf)\auto") + $run), (New-Object Text.UTF8Encoding $false))
   if ($files.Count) { Log "your configs ($sub): $($files.Count) installed ($(@($files | Where-Object Sub).Count) run on their own), $off line(s) turned off" }
   @($tokens.Keys)
@@ -529,8 +705,9 @@ function Install-Cfg($s) {
   Log "configs $Version copied to $cfg"
   try { Write-WsCfg $s $cfg } catch { Log "WARNING workshop map list not written: $($_.Exception.Message)" }
   # binds are not worth blocking the game for: the previous fd_unfake.cfg stays
-  $touched = @()
-  try { $touched = @(Install-UserCfgs $cfg) } catch { Log "WARNING your configs not installed: $($_.Exception.Message)" }
+  # The overlay temporarily disables audio muting while a real input owns focus.
+  $touched = @("snd_mute_losefocus")
+  try { $touched += @(Install-UserCfgs $cfg) } catch { Log "WARNING your configs not installed: $($_.Exception.Message)" }
   # V3 sets fps_max 120 for its playback speeds, and the game saves it: after the demo yours comes back
   if ($s.Hlae) {
     $touched += "fps_max"
@@ -568,14 +745,7 @@ function Install-V3($s, [string]$cfg) {
   & $w "v3_path_rec.cfg" "mirv_streams record name `"$rec`""
   # mirv_script_load wants a full path
   & $w "v3_path_js.cfg" "mirv_script_load `"$(Join-Path $cfg 'v3_attach.js')`""
-  $hlaeLines = @("mirv_script_load `"$(Join-Path $cfg 'fd_v3.js')`"")
-  # the Blender bridge: its add-on writes the script, it waits for Blender by itself, so nothing to type in the console
-  $bridge = [IO.Path]::Combine($env:APPDATA, "cs2bridge\cs2bridge.js")
-  if (Test-Path -LiteralPath $bridge) {
-    Copy-Item -LiteralPath $bridge (Join-Path $cfg "fd_bridge.js") -Force
-    $hlaeLines += "mirv_script_load `"$(Join-Path $cfg 'fd_bridge.js')`""
-  }
-  & $w "fd_hlae.cfg" ($hlaeLines -join "`r`n")
+  & $w "fd_hlae.cfg" "mirv_script_load `"$(Join-Path $cfg 'fd_v3.js')`""
   Log "V3 copied to $cfg, recordings go to $rec"
 }
 
@@ -1310,11 +1480,15 @@ function Wait-Cs2Start {
 
 # The H menu in a window over the game (overlay\FakeDemoOverlay.exe): it finds the game console itself
 # and tells FakeMimic to draw the menu there. Without it the menu stays in the game's HUD.
-function Start-Overlay {
+function Start-Overlay($s) {
   $exe = Join-Path $Here "overlay\FakeDemoOverlay.exe"
   if (-not (Test-Path $exe)) { Log "menu window not found ($exe): the menu stays in the game's HUD"; return }
   Get-Process FakeDemoOverlay -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Start-Process $exe
+  # Inherit the same action catalogue and the actual session paths, including test overrides.
+  $env:FAKEDEMO_KEYS = ConvertTo-Json -Compress -Depth 4 -InputObject @{
+    File = $KeysFile; Cfg = (Join-Path (Csgo $s) "cfg"); Actions = $KeyActions
+  }
+  try { Start-Process $exe } finally { Remove-Item Env:FAKEDEMO_KEYS }
   Log "menu window started"
 }
 
@@ -1442,7 +1616,7 @@ function Start-Cs2($s, [string[]]$a, [string]$hlae) {
 # CounterStrikeSharp knows where things are inside one CS2 build. On an older build (a friend's copy, 2026-11-14:
 # 25947352) its calls landed in the wrong place and the game crashed giving a mod weapon. The build FakeDemo was
 # last tested on: raise it at each release (Steam appmanifest_730.acf "buildid")
-$TestedCs2Build = 26879581
+$TestedCs2Build = 27215354
 
 function Cs2-Build($s) {
   $acf = try { Join-Path (Split-Path (Split-Path $s.Cs2Path)) "appmanifest_730.acf" } catch { "" }
@@ -1487,7 +1661,7 @@ function Play($s) {
     Start-Cs2 $s (Launch-Args $s) $hlae
     Wait-Cs2Start
     Log "CS2 is running. Plugins come out when it closes - keep this running"
-    Start-Overlay
+    Start-Overlay $s
     if ($workshop) { Load-WorkshopMap $s }
     Wait-Process cs2 -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 3   # let cs2 release its files

@@ -18,7 +18,7 @@ public partial class FakeMimic
     {
         Kind = i.Kind, Nested = i.Nested, Divider = i.Divider, On = i.On, Value = i.Value, Options = i.Options?.Take(RowOptions).ToList(),
         Swatches = i.Swatches?.Take(RowSwatches).ToList(), Cards = i.Cards?.Take(RowCards).ToList(),
-        Tone = i.Tone, Faded = i.Faded, Selected = i.Selected, Choose = i.Choose,
+        Tone = i.Tone, Faded = i.Faded, Selected = i.Selected, Choose = i.Choose, Bind = i.Bind,
     };
 
     void RegisterApi()
@@ -90,6 +90,14 @@ public partial class FakeMimic
 
         static List<MenuItem> Rows(IReadOnlyList<ApiMenuItem> items) => items.Take(8).Select(FromApi).ToList();
 
+        public bool DesktopAvailable => plugin.Overlay;
+        public void ShowDesktop(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> hud,
+            Action<CCSPlayerController> back, string view, IReadOnlyList<ApiMenuItem> desktop) =>
+            plugin.Show(player, new Menu(title, Rows(hud), Back: back)
+            {
+                View = view, Desktop = desktop.Select(i => FromApi(i) with { Cards = i.Cards }).ToList(),
+            });
+
         // routes are computed once per assignment / edit (Reload and Assign put in new Edits objects)
         sealed record ReplayPaths(IReadOnlyList<System.Numerics.Vector3> Path, IReadOnlyList<System.Numerics.Vector3> TickPositions);
         readonly System.Runtime.CompilerServices.ConditionalWeakTable<RecordingEdits, ReplayPaths> _paths = new();
@@ -150,7 +158,7 @@ public partial class FakeMimic
         }
 
         public void OpenMainMenu(CCSPlayerController player) => plugin.MainMenu(player);
-        public void OpenModulesMenu(CCSPlayerController player) => plugin.ModulesMenu(player);
+        public void OpenModulesMenu(CCSPlayerController player) => plugin.BackFromModule(player);
 
         public void Say(CCSPlayerController player, string message) => plugin.Say(player, message);
 

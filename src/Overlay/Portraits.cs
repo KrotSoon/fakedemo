@@ -14,6 +14,30 @@ using System.Text;
 static class Portraits
 {
     const string Folder = "panorama/images/econ/characters";
+    static Dictionary<string, Vpk.Entry>? _equipment;
+
+    // Decode only the thumbnails actually requested by a visible catalog.
+    public static bool Thumbnail(string name, string file)
+    {
+        lock (typeof(Portraits))
+        {
+            try
+            {
+                if (File.Exists(file)) return true;
+                var pak = PakFile();
+                if (pak == null) return false;
+                if (_equipment == null)
+                {
+                    _equipment = Vpk.Entries(pak, "vtex_c", "panorama/images/econ/weapons/base_weapons");
+                    foreach (var pair in Vpk.Entries(pak, "vtex_c", "panorama/images/econ/default_generated"))
+                        _equipment[pair.Key] = pair.Value;
+                }
+                if (_equipment.TryGetValue(name + "_png", out var entry)) Save(Vpk.Read(pak, entry), file);
+                return File.Exists(file);
+            }
+            catch (Exception) { return false; }
+        }
+    }
 
     public static void Extract(string dir)
     {

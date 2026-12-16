@@ -37,8 +37,11 @@ namespace FakeMimic;
 // one recording as stored on disk: CS2-Bot-Controller buffers plus what the bot must carry
 public class Recording
 {
+    public readonly record struct WeaponAmmo(int Clip, int Reserve);
+
     public int Team;
     public List<string> Weapons = new();
+    public Dictionary<string, WeaponAmmo> StartingAmmo = new();
     public ReplayTick[] Ticks = Array.Empty<ReplayTick>();
     public SubtickMove[] Subs = Array.Empty<SubtickMove>();
     public ReplayCommandFrame[] Commands = Array.Empty<ReplayCommandFrame>();
@@ -53,7 +56,7 @@ public class Recording
 
     // FMR2 stores the byte size of each CS2-Bot-Controller struct. FMR1 and early FMR2
     // use the old subtick layout. Optional sections are tagged so readers can stop at an unknown section.
-    const string Magic = "FMR2", MagicV1 = "FMR1", BuysMark = "BUYS", HistoryMark = "HIST", HealthMark = "HPAR";
+    const string Magic = "FMR2", MagicV1 = "FMR1", BuysMark = "BUYS", HistoryMark = "HIST", HealthMark = "HPAR", AmmoMark = "AMMO";
     const int LegacySubtickSize = 28;   // Bot Controller < 0.9 used a 32-bit button mask.
 
     static int[] StructSizes() => [Unsafe.SizeOf<ReplayTick>(), Unsafe.SizeOf<SubtickMove>(), Unsafe.SizeOf<ReplayCommandFrame>()];
@@ -84,6 +87,17 @@ public class Recording
         w.Write(HealthMark);
         w.Write(Health);
         w.Write(Armor);
+        if (StartingAmmo.Count > 0)
+        {
+            w.Write(AmmoMark);
+            w.Write(StartingAmmo.Count);
+            foreach (var (item, ammo) in StartingAmmo)
+            {
+                w.Write(item);
+                w.Write(ammo.Clip);
+                w.Write(ammo.Reserve);
+            }
+        }
     }
 
     public static Recording Load(string path)
@@ -112,6 +126,9 @@ public class Recording
                 for (int i = r.ReadInt32(); i > 0; i--) rec.Buys.Add((r.ReadInt32(), r.ReadString()));
             else if (mark == HistoryMark) rec.History = r.ReadBytes(r.ReadInt32());
             else if (mark == HealthMark) (rec.Health, rec.Armor) = (r.ReadInt32(), r.ReadInt32());
+            else if (mark == AmmoMark)
+                for (int i = r.ReadInt32(); i > 0; i--)
+                    rec.StartingAmmo[r.ReadString()] = new(r.ReadInt32(), r.ReadInt32());
             else break;   // a section of a newer FakeMimic
         }
         return rec;
@@ -165,6 +182,9 @@ class Replay
     public int NextBuy;
     public bool Ended;        // played to the end since the last start
     public int Length;        // ticks of the prepared recording
+    public int PrimaryWeapon, PistolWeapon;
+    public HashSet<string>? ModWeaponBases;
+    public int StartOffset;   // scene-relative delay after removing a common empty lead-in
     public Recording? Prepared;   // as it plays since the last start
     public int[]? Map;            // tick of Prepared for each loaded tick (after a collision), null: the same
     public int PausedAt = -1;     // stopped in front of a player: the tick to go on from
@@ -187,6 +207,7 @@ public partial class FakeMimic : BasePlugin
     string? _recName;
     CCSPlayerController? _recPlayer;
     List<string>? _recWeapons;
+    Dictionary<string, Recording.WeaponAmmo>? _recStartingAmmo;
     readonly List<Replay> _replays = new();
 
     // recordings live in Documents/FakeDemo/recordings/<map>/<folder>/<name>.fmr; a folder is one moment of the movie
@@ -222,10 +243,14 @@ public partial class FakeMimic : BasePlugin
         RegisterListener<Listeners.OnTick>(() => { _perf.Begin(); try { OnTick(); } finally { _perf.End(); } });
         RegisterListener<Listeners.OnMapStart>(_ =>
         {
+            _loopGen++;
+            _looping = _starting = false;
             _recName = null; _replays.Clear(); _botsPreparingModels.Clear(); _menu = null; _hud = null;
+            _companion = null;
+            _mainHidden = false;
             // create the (hidden) HUD while the map loads: the first creation loads the panorama
             // layout and froze the game for ~0.5 s when it happened on the first H press
-            AddTimer(2f, () => Hud());
+            AddTimer(2f, () => { Hud(); CaptureOfficeWindows(); });
             // after fd_fake.cfg (gamemode_custom_server.cfg) has set the respawn cvars
             AddTimer(3f, TakeOverRespawn);
         });
@@ -237,9 +262,15 @@ public partial class FakeMimic : BasePlugin
         LoadModels();
         InitSkins();
         PerfSpikes.Time("fm", "load: weapon selection", InitWeaponSelection);
+        // JIT the cold replay path while the plugin loads, without touching any game entities.
+        foreach (Delegate method in new Delegate[] { Play, Go, ClearMap, ClearPaths, KeepWeapon, Prepare,
+                     WithMissingGuns, LoadBotReplay, EquipBots, ApplyModel, ApplySkins, GiveItem, SetHealth, BuildMainMenu })
+            System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(method.Method.MethodHandle);
+        _ = Task.Run(PrimeOverlayPayload);  // pure serializer metadata, off the game thread
         if (hotReload)
         {
             AddTimer(1f, TakeOverRespawn);   // no map start after a hot reload
+            AddTimer(1f, CaptureOfficeWindows);
             // the menu panel of the previous instance would stay on screen with nobody driving it
             foreach (var old in Utilities.FindAllEntitiesByDesignerName<CCSCustomHudLayout>("custom_hud_layout")) old.Remove();
         }
@@ -256,11 +287,11 @@ public partial class FakeMimic : BasePlugin
         AddCommandListener("exit", OnQuit);
         AddCommandListener("say_team", OnSay);
         // own configs: a row like a module's (the main screen is full, they share "Modules ›")
-        _addonItems.Insert(0, () => new ApiMenuItem("Configs ›", ConfigsMenu) { Value = OwnCfgs().Count.ToString() });
-        _addonItems.Insert(1, () => new ApiMenuItem("Skins ›", pl => SkinsMenu(pl, null)) { Value = _you.Empty ? "" : "on" });
+        _addonItems.Insert(0, () => new ApiMenuItem("Configs ›", ConfigsMenu) { Bind = "fm_open configs", Value = OwnCfgs().Count.ToString() });
+        _addonItems.Insert(1, () => new ApiMenuItem("Skins ›", pl => SkinsMenu(pl, null)) { Bind = "fm_open skins", Value = _you.Empty ? "" : "on" });
         LoadModWeapons();
         if (_modWeapons.Count > 0)
-            _addonItems.Insert(2, () => new ApiMenuItem("Mod weapons ›", ModWeaponsMenu) { Value = _modWeapons.Count.ToString() });
+            _addonItems.Insert(2, () => new ApiMenuItem("Mod weapons ›", ModWeaponsMenu) { Bind = "fm_open mods", Value = _modWeapons.Count.ToString() });
     }
 
     public override void OnAllPluginsLoaded(bool hotReload)
@@ -275,10 +306,28 @@ public partial class FakeMimic : BasePlugin
 
     // replay drives movement, view, buttons and weapon switches; purchases are given here (and a wrong
     // weapon fixed), and a bot that reached the end is frozen in place (otherwise its AI walks away)
+    bool _announcedRecording;
+    bool _sentCursor;
     void OnTick()
     {
+        var recording = _recName != null || _take != null;
+        if (_announcedRecording != recording && Overlay)
+        {
+            _announcedRecording = recording;
+            EmitRaw(recording ? "{\"notice\":\"REC\",\"recording\":true}" : "{\"notice\":\"\",\"recording\":false}");
+        }
         PerfSpikes.Time("fm", "menu", () => { CheckOverlay(); WaitCapture(); ShowGiven(); });
         if (_bc == null) return;
+        if (_inOverlay && (_menu?.Main == true || _companion != null) && (Server.TickCount & 7) == 0)
+        {
+            var running = _replays.FirstOrDefault(r => r.Running && r.Bot is { IsValid: true });
+            if (running != null || _sentCursor)
+            {
+                _sentCursor = running != null;
+                var tick = running == null ? -1 : running.StartOffset + Math.Max(0, Cursor(running));
+                EmitRaw($"{{\"cursorTick\":{tick}}}");
+            }
+        }
         foreach (var r in _replays)
         {
             if (!r.Running || r.Bot is not { IsValid: true }) continue;
@@ -306,7 +355,7 @@ public partial class FakeMimic : BasePlugin
                 var at = Cursor(r) + BuyLeadTicks;
                 while (r.NextBuy < r.Buys.Count && r.Buys[r.NextBuy].Tick <= at)
                 {
-                    var item = r.Buys[r.NextBuy++].Item;
+                    var item = PlaybackWeapon(r, r.Buys[r.NextBuy++].Item);
                     PerfSpikes.Time("fm", $"bot buys {item}", () => Buy(r.Bot, item));
                 }
             }
@@ -326,11 +375,19 @@ public partial class FakeMimic : BasePlugin
     // CS2-Bot-Controller switches with (signature from its gamedata.json, kept up to date with CS2).
     void KeepWeapon(Replay r, int slot)
     {
-        if (!_bc!.TryGetReplayTick(slot, out var tick) || tick.WeaponDefIndex <= 0 || _bc.BotActiveWeaponDef(slot) == tick.WeaponDefIndex)
+        if (!_bc!.TryGetReplayTick(slot, out var tick) || tick.WeaponDefIndex <= 0)
         {
             r.WrongWeapon = 0;
             return;
         }
+        var wanted = tick.WeaponDefIndex;
+        if ((r.PrimaryWeapon != 0 || r.PistolWeapon != 0) &&
+            GunName(wanted) is { } recorded && r.ModWeaponBases?.Contains(recorded) != true)
+        {
+            var replacement = Pistols.Contains(recorded) ? r.PistolWeapon : Primary(recorded) ? r.PrimaryWeapon : 0;
+            if (replacement > 0) wanted = replacement;
+        }
+        if (_bc.BotActiveWeaponDef(slot) == wanted) { r.WrongWeapon = 0; return; }
         if (++r.WrongWeapon < WrongWeaponTicks) return;
         // a bought weapon reaches the bot's inventory some ticks after it was given: looked for every tick
         var ws = r.Bot!.PlayerPawn.Value?.WeaponServices;
@@ -339,7 +396,7 @@ public partial class FakeMimic : BasePlugin
         foreach (var handle in ws.MyWeapons)
         {
             var item = handle.Value;
-            if (item is not { IsValid: true } || item.AttributeManager.Item.ItemDefinitionIndex != tick.WeaponDefIndex)
+            if (item is not { IsValid: true } || item.AttributeManager.Item.ItemDefinitionIndex != wanted)
                 continue;
             weapon = item;
             break;
@@ -349,7 +406,7 @@ public partial class FakeMimic : BasePlugin
         // from the ground. Given once, as a purchase; the next ticks select it
         if (weapon == null)
         {
-            if (r.WrongWeapon == WrongWeaponTicks && GunName(tick.WeaponDefIndex) is { } name) Buy(r.Bot, name);
+            if (r.WrongWeapon == WrongWeaponTicks && GunName(wanted) is { } name) Buy(r.Bot, name);
             return;
         }
         SelectItem(ws, weapon);
@@ -366,6 +423,17 @@ public partial class FakeMimic : BasePlugin
     };
 
     static string? GunName(int def) => Guns.TryGetValue(def, out var n) ? "weapon_" + n : null;
+
+    static int ValidSlotReplacement(int def, bool pistol) => GunName(def) is { } name &&
+        (pistol ? Pistols.Contains(name) : Primary(name)) ? def : 0;
+
+    static string PlaybackWeapon(Replay r, string item)
+    {
+        var (original, mod) = SplitItem(item);
+        if (mod != null) return item;
+        var def = Pistols.Contains(original) ? r.PistolWeapon : Primary(original) ? r.PrimaryWeapon : 0;
+        return GunName(def) ?? item;
+    }
 
     // the purchases plus a purchase for every gun the recording takes in hand without having it (bought
     // without item_purchase, picked up), so it is given BuyLeadTicks early like a purchase
@@ -561,7 +629,16 @@ public partial class FakeMimic : BasePlugin
         var pawn = p?.PlayerPawn.Value;
         if (p == null || pawn == null || !p.PawnIsAlive) return "you must be alive";
 
-        _recWeapons = pawn.WeaponServices!.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true }).Select(w => ItemOf(w!)).ToList();
+        _recWeapons = new();
+        _recStartingAmmo = new();
+        foreach (var handle in pawn.WeaponServices!.MyWeapons)
+        {
+            if (handle.Value is not { IsValid: true } weapon) continue;
+            var item = ItemOf(weapon);
+            _recWeapons.Add(item);
+            if (weapon.As<CCSWeaponBase>().VData is { MaxClip1: > 0 } && weapon.Clip1 >= 0)
+                _recStartingAmmo[item] = new(weapon.Clip1, weapon.ReserveAmmo[0]);
+        }
         (_recHealth, _recArmor) = (Math.Max(1, pawn.Health), pawn.ArmorValue);
         if (!_bc.SetReplayPawn(p.Slot, pawn.Handle) || !_bc.StartRecord(p.Slot)) return "recording did not start";
         _recName = name;
@@ -581,6 +658,7 @@ public partial class FakeMimic : BasePlugin
         var rec = new Recording
         {
             Team = _recPlayer.TeamNum, Weapons = _recWeapons ?? new(), Ticks = ticks, Subs = subs, Commands = commands,
+            StartingAmmo = _recStartingAmmo ?? new(),
             Buys = _recBuys ?? new(), History = _bc.GetRecordedInputHistory(slot), Health = _recHealth, Armor = _recArmor,
         };
         rec.Save(PathOf(_recName));
@@ -655,9 +733,16 @@ public partial class FakeMimic : BasePlugin
     readonly Queue<Action> _assignQueue = new();
     bool _assigning;
 
-    void Assign(string name, string team, Action<string> report)
+    void Assign(string name, string team, Action<string> report, Action? prepare = null, bool equipOnAssign = false)
     {
-        _assignQueue.Enqueue(() => AssignNow(name, team, s => { report(s); _assigning = false; NextAssign(); }));
+        _assignQueue.Enqueue(() =>
+        {
+            void Done(string s) { try { report(s); } finally { _assigning = false; NextAssign(); } }
+            try { if (File.Exists(PathOf(name))) prepare?.Invoke(); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            { Done($"could not prepare '{name}': {ex.Message}"); return; }
+            AssignNow(name, team, Done, equipOnAssign);
+        });
         NextAssign();
     }
 
@@ -673,7 +758,7 @@ public partial class FakeMimic : BasePlugin
     const int BotJoinTries = 12;
     const int BotQuotaWrapped = 64;   // the incrementvar max
 
-    void AssignNow(string name, string team, Action<string> report)
+    void AssignNow(string name, string team, Action<string> report, bool equipOnAssign)
     {
         if (!File.Exists(PathOf(name))) { report($"no recording '{name}'"); return; }
         var rec = Recording.Load(PathOf(name));
@@ -703,7 +788,10 @@ public partial class FakeMimic : BasePlugin
             foreach (var o in old) _bc?.StopReplay(o.Slot);
             if (old.Count > 0) Kick(old);
             _replays.RemoveAll(x => x.Name == name);
-            _replays.Add(new Replay { Name = name, Rec = rec, Edits = EditsOf(name), Bot = bot });
+            var replay = new Replay { Name = name, Rec = rec, Edits = EditsOf(name), Bot = bot };
+            _replays.Add(replay);
+            ApplyBotDisplayName(replay);
+            if (equipOnAssign) PrepareAutoBotLoadout(replay);
             report($"{bot.PlayerName} ({team.ToUpper()}) plays '{name}'");
         }
         AddTimer(BotJoinStep, () => Look(BotJoinTries));
@@ -713,8 +801,8 @@ public partial class FakeMimic : BasePlugin
     // Weapons go on after the model has settled: given in the respawn tick, holstered weapons sat
     // wrong on a T bot playing a CT recording until it dropped and picked them up again.
     const float ModelDelay = 0.2f, WeaponsDelay = 0.35f, StartDelay = 0.5f;
-    // 16 bots, 2 a tick: the last ones get theirs 8 ticks (0.125 s) after WeaponsDelay, still before StartDelay
-    const int WeaponBotsPerTick = 2;
+    // At most eight groups (one bot each up to eight, two each for sixteen).
+    const int SetupTicks = 8;
     const float TickSeconds = 1 / 64f;
 
     // ---------------- playing: once or in a loop ----------------
@@ -726,7 +814,7 @@ public partial class FakeMimic : BasePlugin
     int _loopGen;        // a newer start / stop cancels the pending restart
     bool _looping;       // between two passes the bots stand, but playing is still on
     bool _starting;      // Go was called, the replays start after StartDelay
-    HashSet<int> _botsPreparingModels = new();
+    readonly HashSet<int> _botsPreparingModels = new();
 
     string BotsPrefsPath => Path.Combine(FakeDemoPaths.Root, "bots.txt");
 
@@ -743,13 +831,19 @@ public partial class FakeMimic : BasePlugin
         File.WriteAllText(BotsPrefsPath, loop ? "loop" : "once");
     }
 
+    static int PlaybackLead(IEnumerable<Replay> replays) => replays
+        .Where(r => r.Bot is { IsValid: true }).Select(r => Math.Max(0, r.Edits.OffsetTicks)).DefaultIfEmpty(0).Min();
+
     string Play(Action? onStarted = null)
     {
         var msg = Go(onStarted);
         if (!_loop || _replays.Count == 0) return msg;
         var gen = _loopGen;
         _looping = true;
-        var seconds = _replays.Max(r => (Math.Max(0, r.Edits.OffsetTicks) + PreparedTickCount(r.Rec, r.Edits)) / (float)TicksPerSecond);
+        var longest = 0;
+        foreach (var r in _replays)
+            longest = Math.Max(longest, r.StartOffset + PreparedTickCount(r.Rec, r.Edits));
+        var seconds = longest / (float)TicksPerSecond;
         AddTimer(StartDelay + seconds + LoopPause, () =>
         {
             if (gen != _loopGen || !_loop) return;
@@ -787,28 +881,69 @@ public partial class FakeMimic : BasePlugin
     string Go(Action? onStarted = null)
     {
         if (_bc == null) return "CS2-Bot-Controller is not installed";
-        _loopGen++;
+        var gen = ++_loopGen;
         _looping = false;
         _starting = true;
         _replays.RemoveAll(r => r.Bot is not { IsValid: true });
-        var preparingModels = _botsPreparingModels = _replays.Select(r => r.Bot!.Slot).ToHashSet();
+        _botsPreparingModels.Clear();
         ClearPaths();
         PerfSpikes.Time("fm", "start: clear map", ClearMap);   // the map as it was before the last run
         var bc = _bc;
-        PerfSpikes.Time("fm", "start: respawn bots", () =>
+        var replays = _replays.ToArray();
+        var lead = PlaybackLead(replays);
+        foreach (var r in replays)
         {
-            foreach (var r in _replays)
+            r.StartOffset = Math.Max(0, r.Edits.OffsetTicks) - lead;
+            r.PrimaryWeapon = ValidSlotReplacement(r.Edits.PrimaryReplacement, pistol: false);
+            r.PistolWeapon = ValidSlotReplacement(r.Edits.PistolReplacement, pistol: true);
+            r.ModWeaponBases = (r.PrimaryWeapon != 0 || r.PistolWeapon != 0)
+                ? r.Rec.Weapons.Concat(r.Rec.Buys.Select(b => b.Item)).Select(SplitItem)
+                    .Where(w => w.Sub != null).Select(w => w.Base).ToHashSet(StringComparer.Ordinal)
+                : null;
+            var slot = r.Bot!.Slot;
+            _botsPreparingModels.Add(slot);
+            bc.StopReplay(slot);
+            bc.Lock(slot, LockKind.All);
+            r.Running = false;
+            r.Prepared = null;
+            (r.PausedAt, r.BrakeTo) = (-1, -1);
+        }
+        // A take starts recording next frame and must already have all its pawns.
+        // For normal playback keep the reset, each spawn and the final start on separate ticks.
+        var batch = Math.Max(1, (replays.Length + SetupTicks - 1) / SetupTicks);
+        for (int i = 0; i < replays.Length; i += batch)
+        {
+            var group = replays[i..Math.Min(i + batch, replays.Length)];
+            int step = i / batch;
+            void RespawnGroup()
             {
-                bc.StopReplay(r.Bot!.Slot);
-                r.Running = false;
-                (r.PausedAt, r.BrakeTo) = (-1, -1);
-                r.Bot.Respawn();
-                bc.Lock(r.Bot.Slot, LockKind.All);   // stands at the spawn until the start
+                if (gen != _loopGen) return;
+                PerfSpikes.Time("fm", "start: respawn bots", () =>
+                {
+                    foreach (var r in group)
+                    {
+                        if (r.Bot is not { IsValid: true } bot) continue;
+                        bot.Respawn();
+                        bc.Lock(bot.Slot, LockKind.All);
+                    }
+                });
             }
-        });
-        var replays = _replays.ToList();
+            if (_take != null) RespawnGroup();
+            else AddTimer((step + 2) * TickSeconds, RespawnGroup);
+            // Load each group's data after its model settles. Only StartReplay must be simultaneous.
+            AddTimer(ModelDelay + (step + 1) * TickSeconds, () =>
+            {
+                if (gen != _loopGen) return;
+                foreach (var r in group) LoadBotReplay(bc, r);
+            });
+            AddTimer(WeaponsDelay + step * TickSeconds, () =>
+            {
+                if (gen == _loopGen) PerfSpikes.Time("fm", "start: weapons", () => EquipBots(group));
+            });
+        }
         AddTimer(ModelDelay, () =>
         {
+            if (gen != _loopGen) return;
             try
             {
                 PerfSpikes.Time("fm", "start: models and skins", () =>
@@ -816,49 +951,15 @@ public partial class FakeMimic : BasePlugin
                     foreach (var r in replays) { ApplyModel(r.Bot!, r.Edits); ApplySkins(r.Bot!, r.Edits); }
                 });
             }
-            finally { preparingModels.Clear(); }
+            finally { _botsPreparingModels.Clear(); }
         });
-        // two bots a tick: every bot's weapons with skins in one tick took up to 61 ms (a stutter at each loop start)
-        for (var i = 0; i < replays.Count; i += WeaponBotsPerTick)
-        {
-            var group = replays.Skip(i).Take(WeaponBotsPerTick).ToList();
-            AddTimer(WeaponsDelay + i / WeaponBotsPerTick * TickSeconds, () => PerfSpikes.Time("fm", "start: weapons", () =>
-            {
-                foreach (var r in group.Where(r => r.Bot is { IsValid: true }))
-                {
-                    r.Bot!.RemoveWeapons();
-                    foreach (var w in r.Rec.Weapons) GiveItem(r.Bot, w);
-                    SetHealth(r.Bot, r.Rec.Health, r.Rec.Armor);
-                }
-            }));
-        }
         AddTimer(StartDelay, () =>
         {
+            if (gen != _loopGen) return;
             _starting = false;
             foreach (var r in replays)
             {
-                var bot = r.Bot!;
-                var pawn = bot.PlayerPawn.Value;
-                if (bot is not { IsValid: true } || pawn == null) continue;
-                r.WrongWeapon = 0;
-                var rec = Prepare(r.Rec, r.Edits);
-                (r.Buys, r.NextBuy, r.Ended, r.Length) = (WithMissingGuns(rec), 0, false, rec.Ticks.Length);
-                (r.Prepared, r.Map, r.PausedAt, r.BrakeTo) = (rec, null, -1, -1);
-                // without the history if this CS2-Bot-Controller does not take it (another build than the recording's)
-                if (!_bc.SetReplayPawn(bot.Slot, pawn.Handle))
-                {
-                    Server.PrintToConsole($"[FM] replay '{r.Name}' did not load on {bot.PlayerName}");
-                    continue;
-                }
-                var load = System.Diagnostics.Stopwatch.StartNew();
-                var withHistory = rec.History.Length > 0 && _bc.LoadReplay(bot.Slot, rec.Ticks, rec.Subs, rec.Commands, rec.History);
-                PerfSpikes.Note("fm", $"start: load replay '{r.Name}' ({rec.Ticks.Length} ticks)", load.Elapsed.TotalMilliseconds);
-                if (!withHistory && !_bc.LoadReplay(bot.Slot, rec.Ticks, rec.Subs, rec.Commands))
-                {
-                    Server.PrintToConsole($"[FM] replay '{r.Name}' did not load on {bot.PlayerName}");
-                    continue;
-                }
-                if (rec.History.Length > 0 && !withHistory) Server.PrintToConsole($"[FM] '{r.Name}': input history not taken");
+                if (r.Prepared == null || r.Bot is not { IsValid: true } bot || bot.PlayerPawn.Value is not { } pawn) continue;
                 // the weapons were given a moment ago and are still being drawn: a shot in the first second was lost
                 foreach (var h in pawn.WeaponServices?.MyWeapons.ToList() ?? new())
                 {
@@ -871,12 +972,12 @@ public partial class FakeMimic : BasePlugin
                 // a later start keeps the bot frozen at its spawn until its time comes
                 void Start()
                 {
-                    if (bot is not { IsValid: true }) return;
+                    if (gen != _loopGen || !bot.IsValid) return;
                     _bc.Unlock(bot.Slot, LockKind.All);
                     r.Running = _bc.StartReplay(bot.Slot);
                     if (!r.Running) Server.PrintToConsole($"[FM] replay '{r.Name}' did not start on {bot.PlayerName}");
                 }
-                if (r.Edits.OffsetTicks > 0) AddTimer(r.Edits.OffsetTicks / (float)TicksPerSecond, Start);
+                if (r.StartOffset > 0) AddTimer(r.StartOffset / (float)TicksPerSecond, Start);
                 else Start();
             }
             onStarted?.Invoke();
@@ -884,9 +985,64 @@ public partial class FakeMimic : BasePlugin
         return $"go: {_replays.Count} replays";
     }
 
+    static void LoadBotReplay(IBotControllerApi bc, Replay r)
+    {
+        if (r.Bot is not { IsValid: true } bot || bot.PlayerPawn.Value is not { } pawn) return;
+        var rec = Prepare(r.Rec, r.Edits);
+        r.Buys = WithMissingGuns(rec);
+        if (!bc.SetReplayPawn(bot.Slot, pawn.Handle))
+        {
+            Server.PrintToConsole($"[FM] replay '{r.Name}' did not load on {bot.PlayerName}");
+            return;
+        }
+        // Fall back to playback without history for recordings from another controller build.
+        var load = System.Diagnostics.Stopwatch.StartNew();
+        var withHistory = rec.History.Length > 0 && bc.LoadReplay(bot.Slot, rec.Ticks, rec.Subs, rec.Commands, rec.History);
+        var loaded = withHistory || bc.LoadReplay(bot.Slot, rec.Ticks, rec.Subs, rec.Commands);
+        PerfSpikes.Note("fm", $"start: load replay '{r.Name}' ({rec.Ticks.Length} ticks)", load.Elapsed.TotalMilliseconds);
+        if (!loaded)
+        {
+            Server.PrintToConsole($"[FM] replay '{r.Name}' did not load on {bot.PlayerName}");
+            return;
+        }
+        if (rec.History.Length > 0 && !withHistory) Server.PrintToConsole($"[FM] '{r.Name}': input history not taken");
+        (r.WrongWeapon, r.NextBuy, r.Ended, r.Length) = (0, 0, false, rec.Ticks.Length);
+        (r.Prepared, r.Map) = (rec, null);
+    }
+
+    void EquipBots(Replay[] group)
+    {
+        foreach (var r in group)
+        {
+            if (r.Bot is not { IsValid: true } bot) continue;
+            EquipRecordedLoadout(r, bot);
+            SetHealth(bot, r.Rec.Health, r.Rec.Armor);
+        }
+    }
+
+    void EquipRecordedLoadout(Replay r, CCSPlayerController bot)
+    {
+        bot.RemoveWeapons();
+        foreach (var item in r.Rec.Weapons)
+        {
+            var replacement = PlaybackWeapon(r, item);
+            var handle = GiveItem(bot, replacement);
+            if (handle == 0 || !r.Rec.StartingAmmo.TryGetValue(item, out var ammo)) continue;
+            var weapon = new CBasePlayerWeapon(handle);
+            if (!weapon.IsValid) continue;
+            var clipLimit = weapon.As<CCSWeaponBase>().VData?.MaxClip1 ?? ammo.Clip;
+            weapon.Clip1 = replacement == item || clipLimit <= 0 ? ammo.Clip : Math.Min(ammo.Clip, clipLimit);
+            weapon.ReserveAmmo[0] = ammo.Reserve;
+            Utilities.SetStateChanged(weapon, "CBasePlayerWeapon", "m_iClip1");
+            Utilities.SetStateChanged(weapon, "CBasePlayerWeapon", "m_pReserveAmmo");
+        }
+    }
+
     string Halt()
     {
         _loopGen++;
+        _starting = false;
+        _botsPreparingModels.Clear();
         _looping = false;
         foreach (var r in _replays.Where(r => r.Bot is { IsValid: true }))
         {
@@ -901,6 +1057,8 @@ public partial class FakeMimic : BasePlugin
     string Clear()
     {
         _loopGen++;
+        _starting = false;
+        _botsPreparingModels.Clear();
         _looping = false;
         // their bots go too
         var bots = _replays.Where(r => r.Bot is { IsValid: true }).Select(r => r.Bot!).ToList();
@@ -944,9 +1102,47 @@ public partial class FakeMimic : BasePlugin
         if (File.Exists(PathOf(to))) { message = $"'{to}' already exists"; return false; }
         File.Move(PathOf(from), PathOf(to));
         if (File.Exists(EditsPathOf(from))) File.Move(EditsPathOf(from), EditsPathOf(to));
-        foreach (var r in _replays.Where(r => r.Name == from)) r.Name = to;
+        foreach (var r in _replays.Where(r => r.Name == from))
+        {
+            r.Name = to;
+            ApplyBotDisplayName(r);
+        }
         message = $"renamed to '{to}'";
         return true;
+    }
+
+    static string CleanBotName(string text)
+    {
+        string safe = new string(text.Where(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_').ToArray()).Trim();
+        if (safe.Length > 31) safe = safe[..31];
+        while (System.Text.Encoding.UTF8.GetByteCount(safe) > 31) safe = safe[..^1];
+        return safe.TrimEnd();
+    }
+
+    static void ApplyBotDisplayName(Replay replay)
+    {
+        if (replay.Bot is not { IsValid: true, IsBot: true } bot) return;
+        var name = CleanBotName(replay.Edits.BotName);
+        if (name.Length == 0) name = CleanBotName(replay.Name);
+        if (name.Length == 0 || bot.PlayerName == name) return;
+        bot.PlayerName = name;
+        Utilities.SetStateChanged(bot, "CBasePlayerController", "m_iszPlayerName");
+    }
+
+    void ChangeMovementBotName(CCSPlayerController p, string name, string text)
+    {
+        var path = PathOf(name);
+        if (!File.Exists(path)) { Say(p, $"no recording '{name}'"); MainMenu(p); return; }
+        var e = EditsOf(name);
+        e.BotName = CleanBotName(text);
+        e.Save(EditsPathOf(name));
+        foreach (var replay in _replays.Where(r => r.Name == name))
+        {
+            replay.Edits.BotName = e.BotName;
+            ApplyBotDisplayName(replay);
+        }
+        Say(p, e.BotName.Length == 0 ? $"bot uses movement name '{name}'" : $"bot name: {e.BotName}");
+        MainMenu(p);
     }
 
     string Describe(string name)
@@ -970,6 +1166,12 @@ public partial class FakeMimic : BasePlugin
     // Accent: salmon row (stop, delete); the rest as in ApiMenuItem
     record MenuItem(string Text, Action<CCSPlayerController> Pick, bool Accent = false)
     {
+        public string? Picture { get; init; }
+        public string[]? Pictures { get; init; }
+        public object? Look { get; init; }
+        public string? Bind { get; init; }
+        public string? Movement { get; init; } // inline team buttons in the overlay; digits still open details
+        public Action<CCSPlayerController>? FolderDelete { get; init; }
         public ApiRowKind Kind { get; init; }
         public bool Nested { get; init; }
         public bool Divider { get; init; }
@@ -991,7 +1193,17 @@ public partial class FakeMimic : BasePlugin
         };
     }
     // Close (9) on the main menu, "← Back" when Back is set
-    record Menu(string Title, List<MenuItem> Items, bool Main = false, Action<CCSPlayerController>? Back = null);
+    record Menu(string Title, List<MenuItem> Items, bool Main = false, Action<CCSPlayerController>? Back = null, string? Module = null)
+    {
+        public string View { get; init; } = "";
+        public List<MenuItem>? Desktop { get; init; }
+        public string[]? Names { get; init; }
+        public int Revision { get; init; }
+    }
+    int _revision;
+    Menu? _companion;
+    bool _mainHidden;
+    string? _openingModule;
 
     const int RowOptions = 5;   // segments (stars) per row in the layout
     const int RowSwatches = 5;  // colour swatches per row
@@ -1002,7 +1214,12 @@ public partial class FakeMimic : BasePlugin
     bool _swapB;
     Action<CCSPlayerController, string>? _awaitText;   // next chat line goes here (names)
 
-    void Say(CCSPlayerController p, string msg) => p.PrintToChat($" {ChatColors.Green}[FM]{ChatColors.Default} {msg}");
+    int _noticeMode; // 0: WebView2, 1: chat, 2: silent. Keep HUD fallback when overlay disconnects.
+    void Say(CCSPlayerController p, string msg)
+    {
+        if (!Overlay || _noticeMode == 1) p.PrintToChat($" {ChatColors.Green}[FM]{ChatColors.Default} {msg}");
+        else if (_noticeMode == 0) EmitRaw(System.Text.Json.JsonSerializer.Serialize(new { notice = Plain(msg), recording = _recName != null || _take != null }));
+    }
 
     void SetDigits(bool menu)
     {
@@ -1032,6 +1249,10 @@ public partial class FakeMimic : BasePlugin
 
     void Show(CCSPlayerController p, Menu m)
     {
+        m = m with { Revision = ++_revision };
+        if (m.Module == null && !m.Main && (_openingModule ?? _pickedMenu?.Module) is { } module)
+            m = m with { Module = module };
+        if (m.Module == null || !Overlay) { _companion = null; _mainHidden = false; }
         // the same screen shown again from one of its rows (a switch flipped): no entrance
         var update = _picking != null && _picking == m.Title && !_settingsOpen;
         _menu = m;
@@ -1105,7 +1326,15 @@ public partial class FakeMimic : BasePlugin
         _inOverlay = Overlay;
         hud.SetHasClass("menu", "Hidden", _inOverlay);
         StartCapture(p);   // with the overlay too: the game frees the cursor
-        if (_inOverlay) Emit(m);
+        if (_inOverlay)
+        {
+            if (m.Module != null && _companion == null && !_mainHidden)
+            {
+                _companion = _pickedMenu is { Main: true } ? _pickedMenu : BuildMainMenu();
+                Emit(_companion, companion: true);
+            }
+            Emit(m);
+        }
     }
 
     // ---------------- overlay ----------------
@@ -1129,23 +1358,53 @@ public partial class FakeMimic : BasePlugin
         if (_menu != null && LocalHuman() is { } p) Show(p, _menu);
     }
 
-    void Emit(Menu m)
+    void Emit(Menu m, bool companion = false) => EmitRaw(SerializeOverlayPayload(m, companion));
+
+    void PrimeOverlayPayload()
     {
-        var json = System.Text.Json.JsonSerializer.Serialize(new
+        try
+        {
+            // The same JSON contract as a real menu, but this fixture contains no engine
+            // objects, recording names, input hooks, filesystem work or network writes.
+            var sample = new Menu("", new()
+            {
+                new MenuItem("", _ => { }) { Kind = ApiRowKind.Choice, Options = new[] { "" },
+                    Pictures = new[] { "" }, Swatches = new[] { (0, 0) }, Cards = new[] { new ApiCard("", 0, "", "") } },
+            });
+            _ = SerializeOverlayPayload(sample, companion: false, prime: true);
+        }
+        catch (Exception ex) { Logger.LogDebug(ex, "overlay serializer prewarm unavailable"); }
+    }
+
+    string SerializeOverlayPayload(Menu m, bool companion, bool prime = false)
+    {
+        var (x, y) = prime ? (0, 0) : m.Module == null ? (_menuX, _menuY) : _modulePositions.GetValueOrDefault(m.Module, (-1, -1));
+        return System.Text.Json.JsonSerializer.Serialize(new
         {
             title = Plain(m.Title),
+            module = m.Module, companion, view = m.View, revision = m.Revision,
+            scene = prime ? new object[] { new { name = "", team = 0, offset = 0, die = false, duration = 0,
+                equipment = new List<string>(), cursor = (int?)0, model = "", portrait = "" } } : m.Names?.Select(SceneRow),
+            folder = !prime && m.Main ? _category : null,
+            loop = !prime && _loop, map = prime ? "" : Server.MapName, recording = !prime && (_recName != null || _take != null),
+            playbackLead = !prime && m.Main ? PlaybackLead(_replays) : 0,
             close = m.Main ? "Close" : m.Back != null ? "← Back" : "",
-            x = _menuX, y = _menuY, s = _menuS,
-            ask = _awaitText != null ? _askPrompt ?? "" : null,   // a text field on top; Enter sends fm_text
-            rows = m.Items.Take(8).Select(i => new
+            backCloses = !prime && m.Back == BackFromModule
+                || m.View == "wall" && m.Title == "Wallhack"
+                || m.View == "demos" && m.Title == "Demos",
+            x, y, s = prime ? 0 : _menuS,
+            ask = !prime && !companion && _awaitText != null ? _askPrompt ?? "" : null,   // a text field on top; Enter sends fm_text
+            rows = (m.Desktop ?? m.Items).Select(i => new
             {
-                t = Plain(i.Text), kind = i.Kind.ToString(), accent = i.Accent, on = i.On, val = i.Value,
-                opts = i.Options, sel = i.Selected, sub = i.Nested, div = i.Divider, faded = i.Faded, tone = i.Tone.ToString(),
+                t = Plain(i.Text), kind = i.Movement != null ? "Movement" : i.Kind.ToString(), accent = i.Accent, on = i.On, val = i.Value, bind = i.Bind,
+                folderDelete = i.FolderDelete != null ? true : (bool?)null,
+                opts = i.Movement != null ? TeamOptions : i.Options, sel = i.Movement != null ? AssignedTeamIndex(i.Movement) : i.Selected,
+                sub = i.Nested, div = i.Divider, faded = i.Faded, tone = i.Tone.ToString(),
                 sw = i.Swatches?.Select(w => new[] { w.A, w.B }),
-                cards = i.Cards?.Take(RowCards).Select(c => new { t = c.Title, s = c.Subtitle, p = Portrait(c.Model, c.Team), ct = c.Team == 3 }),
+                picture = i.Picture, pictures = i.Pictures, look = i.Look,
+                cards = i.Cards?.Select(c => new { t = c.Title, s = c.Subtitle, p = prime ? "" : Portrait(c.Model, c.Team), ct = c.Team == 3 }),
             }),
         });
-        EmitRaw(json);
     }
 
     static void EmitRaw(string json)
@@ -1158,19 +1417,42 @@ public partial class FakeMimic : BasePlugin
     public void CmdOverlay(CCSPlayerController? caller, CommandInfo cmd)
     {
         var was = Overlay;
+        if (cmd.ArgCount > 2 && int.TryParse(cmd.ArgByIndex(2), out int mode) && mode is >= 0 and <= 2)
+            _noticeMode = mode;
         _overlayWanted = cmd.ArgByIndex(1) != "0";
         _overlaySeen = Environment.TickCount64;
         if (Overlay == was) return;   // the overlay's regular hello: nothing changes
+        if (!Overlay && _inOverlay) EmitRaw("{\"fallback\":true}");
         cmd.ReplyToCommand($"[FM] overlay {(Overlay ? "on" : "off")}");
         var p = caller ?? LocalHuman();
-        if (_menu != null && p != null) Show(p, _menu);
+        if (_menu != null && p != null)
+        {
+            // A main menu built while Panorama owned the cursor has no desktop tabs.
+            if (Overlay && _menu.Main) MainMenu(p);
+            else Show(p, _menu);
+        }
     }
 
-    [ConsoleCommand("fm_menupos", "fm_menupos <x> <y> - menu position, 0..200 each (100 = crosshair)")]
+    // the settings window's example button: a fixed sample through Say, so it follows the notice mode
+    [ConsoleCommand("fm_notice_example", "fm_notice_example - show the example notice")]
+    public void CmdNoticeExample(CCSPlayerController? caller, CommandInfo cmd)
+    {
+        if ((caller ?? LocalHuman()) is { } p) Say(p, "✓ Мувмент «Вход» сохранён");
+    }
+
+    [ConsoleCommand("fm_menupos", "fm_menupos <x> <y> [module] - menu position, 0..200 each (100 = crosshair)")]
     public void CmdMenuPos(CCSPlayerController? caller, CommandInfo cmd)
     {
         if (!int.TryParse(cmd.ArgByIndex(1), out var x) || !int.TryParse(cmd.ArgByIndex(2), out var y)) return;
-        (_menuX, _menuY) = (Math.Clamp(x, 0, PosSteps), Math.Clamp(y, 0, PosSteps));
+        var pos = (Math.Clamp(x, 0, PosSteps), Math.Clamp(y, 0, PosSteps));
+        if (cmd.ArgCount > 3 && cmd.ArgByIndex(3) == "module")
+        {
+            if (!_inOverlay || _menu?.Module is not { } module) return;
+            _modulePositions[module] = pos;
+            SaveMenuPrefs();
+            return;
+        }
+        (_menuX, _menuY) = pos;
         SaveMenuPrefs();
         if (_hud is { IsValid: true }) ApplyMenuPrefs(_hud);
     }
@@ -1260,6 +1542,8 @@ public partial class FakeMimic : BasePlugin
         _captureFor = null;
         _capturing = false;
         _menu = null;
+        _companion = null;
+        _mainHidden = false;
         ClearTextPrompt();
         if (_grid != 0) SetGrid(0);
         SetDigits(false);
@@ -1302,7 +1586,37 @@ public partial class FakeMimic : BasePlugin
     {
         var p = caller ?? LocalHuman();
         if (p == null || _hud is not { IsValid: true }) { cmd.ReplyToCommand("[FM] no player or HUD"); return; }
-        OnHudClicked(p, _hud, cmd.ArgByIndex(1));
+        var id = cmd.ArgByIndex(1);
+        if (id == "main")
+        {
+            if (!_inOverlay || _companion == null || _menu?.Module == null) return;
+            id = cmd.ArgByIndex(2);
+            if (id == "b9")
+            {
+                _companion = null;
+                _mainHidden = true;
+                EmitRaw("{\"hideMain\":true}");
+                return;
+            }
+            // Dispatch against exactly the rows the user saw, including folder choices.
+            var active = _menu;
+            _menu = _companion;
+            try { OnHudClicked(p, _hud, id); }
+            finally { if (_menu != null && _menu == _companion) _menu = active; }
+            return;
+        }
+        if (id == "module")
+        {
+            if (!_inOverlay || _menu?.Module == null) return;
+            id = cmd.ArgByIndex(2);
+            if (id == "close")
+            {
+                ClearTextPrompt();
+                if (_mainHidden) CloseMenu(p); else MainMenu(p);
+                return;
+            }
+        }
+        OnHudClicked(p, _hud, id);
     }
 
     [ConsoleCommand("fm_hudinfo", "fm_hudinfo - state of the menu HUD entity (debug)")]
@@ -1318,6 +1632,7 @@ public partial class FakeMimic : BasePlugin
     void OnHudClicked(CCSPlayerController player, CCSCustomHudLayout layout, string buttonId)
     {
         if (_hud == null || layout.Index != _hud.Index) return;
+        if (_inOverlay && buttonId.StartsWith("ui_")) { DesktopClick(player, buttonId); return; }
         switch (buttonId)
         {
             case "bg": ShowSettings(!_settingsOpen); return;   // gear in the header
@@ -1344,6 +1659,12 @@ public partial class FakeMimic : BasePlugin
             }
             SaveMenuPrefs();
             ApplyMenuPrefs(_hud);
+            return;
+        }
+        if (_inOverlay && buttonId is ['q', >= '1' and <= '8', '_', '0' or '1']
+            && _menu?.Items.ElementAtOrDefault(buttonId[1] - '1')?.Movement is { } name)
+        {
+            AssignDefaultBot(player, name, buttonId[3] == '0' ? "t" : "ct", fromList: true);
             return;
         }
         // segments o<row>_<n>, swatches w<row>_<n>
@@ -1382,17 +1703,21 @@ public partial class FakeMimic : BasePlugin
     };
 
     string PrefsPath => Path.Combine(FakeDemoPaths.Root, "menu.txt");
+    Dictionary<string, (int X, int Y)> _modulePositions = new();
+    static readonly System.Text.Json.JsonSerializerOptions PositionJson = new() { IncludeFields = true };
 
     void LoadMenuPrefs()
     {
         try
         {
-            var p = File.ReadAllText(PrefsPath).Split(' ');
+            var p = File.ReadAllText(PrefsPath).Split(' ', 5);
             // v2 had 40 position steps; older 11-step files keep the defaults
             var k = p[0] == PrefsVersion ? 1 : p[0] == PrefsVersion2 ? PosPerSlider : 0;
             if (k == 0) return;
             int P(string s) => Math.Clamp(int.Parse(s) * k, 0, PosSteps);
             (_menuX, _menuY, _menuS) = (P(p[1]), P(p[2]), Math.Clamp(int.Parse(p[3]), MinOverlaySize, SliderSteps));
+            if (p.Length == 5 && k == 1)
+                _modulePositions = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, (int, int)>>(p[4], PositionJson) ?? new();
         }
         catch (Exception) { /* no file: defaults */ }
     }
@@ -1400,7 +1725,8 @@ public partial class FakeMimic : BasePlugin
     void SaveMenuPrefs()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(PrefsPath)!);
-        File.WriteAllText(PrefsPath, $"{PrefsVersion} {_menuX} {_menuY} {_menuS}");
+        var modules = System.Text.Json.JsonSerializer.Serialize(_modulePositions, PositionJson);
+        File.WriteAllText(PrefsPath, $"{PrefsVersion} {_menuX} {_menuY} {_menuS} {modules}");
     }
 
     void SetOnly(CCSCustomHudLayout hud, string panel, string cls)
@@ -1491,9 +1817,9 @@ public partial class FakeMimic : BasePlugin
 
     // the action may open another screen (Show keeps the menu and replays the entrance) or the same one
     // again (updated in place); if it shows none (an action, a name asked in chat), the menu closes
-    void Run(CCSPlayerController p, Action<CCSPlayerController> action)
+    void Run(CCSPlayerController p, Action<CCSPlayerController> action, bool direct = false)
     {
-        _pickedMenu = _menu;
+        _pickedMenu = direct ? null : _menu;
         _picking = _pickedMenu?.Title;
         _menu = null;
         ClearTextPrompt();
@@ -1551,17 +1877,21 @@ public partial class FakeMimic : BasePlugin
         var then = _awaitText!;
         var screen = _menu;
         var onReturn = _textReturn;
-        // names: only latin letters, digits, _ and - (also used as file and folder names)
-        var clean = _awaitRaw ? text : new string(text.Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-').ToArray());
+        // Names are file components: letters (including Cyrillic), digits, underscores and hyphens.
+        var clean = _awaitRaw ? text : new string(text.Where(c => char.IsLetterOrDigit(c) || c is '_' or '-').ToArray());
         ClearTextPrompt();
         if (clean.Length == 0) { Say(p, "cancelled"); onReturn?.Invoke(p); return; }
-        then(p, clean);
+        _openingModule = screen?.Module;
+        try { then(p, clean); }
+        finally { _openingModule = null; }
         if (_menu == screen) onReturn?.Invoke(p);
     }
 
     // Folder on top (recent folders as segments), then one big button for what to do now (record, or stop
     // the recording / take that runs), the bots, the take, and the modules below a line
-    void MainMenu(CCSPlayerController p)
+    void MainMenu(CCSPlayerController p) => Show(p, BuildMainMenu());
+
+    Menu BuildMainMenu()
     {
         var recent = RecentFolders();
         var many = recent.Count > ShownFolders;
@@ -1570,7 +1900,7 @@ public partial class FakeMimic : BasePlugin
         {
             new("Folder", _ => { })
             {
-                Kind = ApiRowKind.Choice, Options = shown.Append(many ? "All ›" : "+ New").ToList(), Selected = 0,
+                Bind = "fm_open folders", Kind = ApiRowKind.Choice, Options = shown.Append(many ? "All ›" : "+ New").ToList(), Selected = 0,
                 Choose = (pl, i) =>
                 {
                     if (i < shown.Count) { SetFolder(shown[i]); Say(pl, $"folder: {shown[i]}"); MainMenu(pl); }
@@ -1580,13 +1910,14 @@ public partial class FakeMimic : BasePlugin
             },
         };
         if (_take != null)
-            items.Add(new($"Stop and save demo '{_take}'", pl => { Say(pl, StopTake()); MainMenu(pl); }, Accent: true) { Kind = ApiRowKind.Primary, Value = "REC" });
+            items.Add(new($"Stop and save demo '{_take}'", pl => { Say(pl, StopTake()); MainMenu(pl); }, Accent: true) { Bind = "fm_take", Kind = ApiRowKind.Primary, Value = "REC" });
         else if (_recName != null)
-            items.Add(new($"Stop and save '{_recName}'", pl => { Say(pl, StopRec()); MainMenu(pl); }, Accent: true) { Kind = ApiRowKind.Primary, Value = "REC" });
+            items.Add(new($"Stop and save '{_recName}'", pl => { Say(pl, StopRec()); MainMenu(pl); }, Accent: true) { Bind = "fm_rectoggle", Kind = ApiRowKind.Primary, Value = "REC" });
         else
             // with bots assigned they start in the same tick as the recording, so it lines up with them later
-            items.Add(new("Record new movement", NewMovementMenu) { Kind = ApiRowKind.Primary });
-        items.Add(new("Movements ›", RecordingsMenu) { Value = Names().Count().ToString() });
+            items.Add(new("Record new movement", NewMovementMenu) { Bind = "fm_rectoggle", Kind = ApiRowKind.Primary });
+        var names = Names().ToArray();
+        items.Add(new("Movements ›", RecordingsMenu) { Bind = "fm_open movements", Value = names.Length.ToString() });
 
         // Off / Once / Loop: starting and how, in one row; the segment of what plays now is lit
         var assigned = _replays.Count(r => r.Bot is { IsValid: true });
@@ -1594,7 +1925,7 @@ public partial class FakeMimic : BasePlugin
         items.Add(new("Bots play", _ => { })
         {
             Kind = ApiRowKind.Choice, Options = new[] { "Off", "Once", "Loop" }, Selected = !playing ? 0 : _loop ? 2 : 1,
-            Value = $"{assigned} assigned", Divider = true,
+            Bind = "fm_bots", Value = $"{assigned} assigned", Divider = true,
             Choose = (pl, i) =>
             {
                 if (i == 0) Say(pl, Halt());
@@ -1611,7 +1942,7 @@ public partial class FakeMimic : BasePlugin
         });
         items.Add(new("Collisions", _ => { })
         {
-            Kind = ApiRowKind.Choice, Options = new[] { "Off", "On" }, Selected = _collide ? 1 : 0,
+            Bind = "fm_collisions", Kind = ApiRowKind.Choice, Options = new[] { "Off", "On" }, Selected = _collide ? 1 : 0,
             Choose = (pl, i) =>
             {
                 SetCollide(i == 1);
@@ -1621,25 +1952,30 @@ public partial class FakeMimic : BasePlugin
         });
         items.Add(new("God mode", _ => { })
         {
-            Kind = ApiRowKind.Choice, Options = GodNames, Selected = _god, Value = "T",
+            Bind = "fd_god", Kind = ApiRowKind.Choice, Options = GodNames, Selected = _god,
             Choose = (pl, i) => { SetGod(pl, i); MainMenu(pl); },
         });
         // while something records, its Cancel takes this row (a demo cannot start then anyway)
         if (_take != null)
-            items.Add(new($"Cancel demo (delete it)", pl => { Say(pl, CancelTake("cancelled")); MainMenu(pl); }, Accent: true) { Value = "F7" });
+            items.Add(new($"Cancel demo (delete it)", pl => { Say(pl, CancelTake("cancelled")); MainMenu(pl); }, Accent: true) { Bind = "fm_cancel" });
         else if (_recName != null)
-            items.Add(new($"Cancel '{_recName}' (don't save)", pl => { Say(pl, CancelRec("cancelled")); MainMenu(pl); }, Accent: true) { Value = "F7" });
+            items.Add(new($"Cancel '{_recName}' (don't save)", pl => { Say(pl, CancelRec("cancelled")); MainMenu(pl); }, Accent: true) { Bind = "fm_cancel" });
         else
-            items.Add(new("Record demo (bots play)", pl => Say(pl, StartTake())));
+            items.Add(new("Record demo (bots play)", pl => Say(pl, StartTake())) { Bind = "fm_take" });
 
         // modules (FakeDirector, FakeWallhack, ...): one row each, each opens its own screen;
         // more than fit go behind one "Modules" row
         var free = 8 - items.Count;
         var rows = AddonRows();
-        var modules = rows.Count <= free ? rows : new() { new("Modules ›", ModulesMenu) };
+        var modules = rows.Count <= free ? rows : new() { new("Modules ›", ModulesMenu) { Bind = "fm_open modules" } };
         if (modules.Count > 0) modules[0] = modules[0] with { Divider = true };
         items.AddRange(modules);
-        Show(p, new Menu("FakeMimic", items, Main: true));
+        return new Menu("FakeMimic", items, Main: true) {
+            View = "scene", Names = names, Revision = ++_revision,
+            Desktop = items.Take(7).Concat(rows).Append(AutoBotRow() with {
+                Choose = (pl, i) => { SetAutoBot(i); MainMenu(pl); }
+            }).ToList()
+        };
     }
 
     // a row of a module that was unloaded (hot reload) throws: left out instead of breaking the screen
@@ -1647,14 +1983,34 @@ public partial class FakeMimic : BasePlugin
     {
         var rows = new List<MenuItem>();
         foreach (var a in _addonItems.ToList())
-            try { rows.Add(FromApi(a())); } catch (Exception) { _addonItems.Remove(a); }
+        {
+            try
+            {
+                var row = FromApi(a());
+                rows.Add(row with { Pick = p =>
+                {
+                    _openingModule = row.Bind ?? row.Text;
+                    try { row.Pick(p); }
+                    finally { _openingModule = null; }
+                } });
+            }
+            catch (Exception) { _addonItems.Remove(a); }
+        }
         return rows;
+    }
+
+    // The WebView2 tools panel is the parent of desktop modules. Keep Modules on the HUD only.
+    void BackFromModule(CCSPlayerController p)
+    {
+        if (!Overlay) ModulesMenu(p);
+        else if (!_mainHidden) MainMenu(p);
+        // When the user already closed the scene, Run closes the remaining module.
     }
 
     void ModulesMenu(CCSPlayerController p)
     {
         var items = AddonRows().Take(8).ToList();
-        Show(p, new Menu("Modules", items, Back: MainMenu));
+        Show(p, new Menu("Modules", items, Back: MainMenu, Module: "modules"));
     }
 
     // ---------------- folders ----------------
@@ -1677,6 +2033,7 @@ public partial class FakeMimic : BasePlugin
 
     void SetFolder(string folder)
     {
+        _recPage = 0;
         _category = folder;
         Directory.CreateDirectory(MapDir);
         File.WriteAllLines(RecentPath, RecentFolders());
@@ -1711,9 +2068,9 @@ public partial class FakeMimic : BasePlugin
     // Rename / Delete act on the current folder. A rename takes its demos along (takes/<map>/<folder> and
     // the folder in takes.json, or Demos lost them); a delete sends the movements to the Recycle Bin and
     // leaves the demos (they still play with Watch)
-    void RenameFolder(CCSPlayerController p, int page) => AskText(p, $"new name for folder '{_category}'", (pl, n) =>
+    void RenameFolder(CCSPlayerController p, string name, int page) => AskText(p, $"new name for folder '{name}'", (pl, n) =>
     {
-        Say(pl, RenameFolder(_category, n));
+        Say(pl, RenameFolder(name, n));
         CategoriesMenu(pl, page);
     });
 
@@ -1739,15 +2096,22 @@ public partial class FakeMimic : BasePlugin
         return $"folder '{from}' renamed to '{to}'";
     }
 
-    void DeleteFolderMenu(CCSPlayerController p)
+    void DeleteFolderMenu(CCSPlayerController p, string name, Action<CCSPlayerController> back, int page)
     {
-        var name = _category;
-        var count = Names().Count();
+        var root = MapRoot;
+        var path = Path.Combine(root, name);
+        var count = Directory.Exists(path) ? Directory.EnumerateFiles(path, "*" + Ext).Count() : 0;
         Show(p, new Menu($"Delete folder '{name}'?", new List<MenuItem>
         {
-            new($"Delete {count} movement(s)", pl => { Say(pl, DeleteFolder(name)); CategoriesMenu(pl); }, Accent: true),
-            new("← Back", CategoriesMenu),
-        }));
+            new($"Delete {count} movement(s)", pl => {
+                if (MapRoot != root) { Say(pl, "Map changed, nothing deleted"); CategoriesMenu(pl, page); return; }
+                try { Say(pl, DeleteFolder(name)); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                { Say(pl, $"Could not delete '{name}': {ex.Message}"); }
+                CategoriesMenu(pl, page);
+            }, Accent: true),
+            new("← Back", back),
+        }, Back: back));
     }
 
     string DeleteFolder(string name)
@@ -1772,12 +2136,34 @@ public partial class FakeMimic : BasePlugin
         var entries = new List<MenuItem>
         {
             new("+ New folder", pl => NewFolder(pl, player => CategoriesMenu(player, page))),
-            new($"Rename '{_category}'", pl => RenameFolder(pl, page)),
-            new($"Delete '{_category}'", DeleteFolderMenu),
         };
-        entries.AddRange(Categories().Select(c => new MenuItem(c, pl => { SetFolder(c); Say(pl, $"folder: {c}"); MainMenu(pl); })
-            { Value = c == _category ? "current" : null, On = c == _category }));
+        bool VisibleFolder(string name)
+        {
+            if (name != "default") return true;
+            var recordings = Path.Combine(MapRoot, name);
+            var takes = Path.Combine(FakeDemoPaths.Takes, Server.MapName, name);
+            return (Directory.Exists(recordings) && Directory.EnumerateFileSystemEntries(recordings).Any()) ||
+                (Directory.Exists(takes) && Directory.EnumerateFileSystemEntries(takes).Any());
+        }
+        entries.AddRange(Categories().Where(VisibleFolder).Select(c => new MenuItem(c, pl => FolderActions(pl, c, page))
+            {
+                Value = c == _category ? "current" : null,
+                On = c == _category,
+                FolderDelete = pl => DeleteFolderMenu(pl, c, who => CategoriesMenu(who, page), page),
+            }));
         ShowPaged(p, $"Folders on {Server.MapName}", entries, page, CategoriesMenu, MainMenu);
+    }
+
+    void FolderActions(CCSPlayerController p, string name, int page)
+    {
+        void Back(CCSPlayerController pl) => CategoriesMenu(pl, page);
+        var items = new List<MenuItem>
+        {
+            new("Open folder", pl => { SetFolder(name); Say(pl, $"folder: {name}"); MainMenu(pl); }),
+            new("Rename folder", pl => RenameFolder(pl, name, page)),
+            new("Delete folder…", pl => DeleteFolderMenu(pl, name, who => FolderActions(who, name, page), page), Accent: true),
+        };
+        Show(p, new Menu("Folder · " + name, items, Back: Back) { View = "list", Desktop = items });
     }
 
     string RecordingsTitle => $"Movements in {_category}";
@@ -1789,7 +2175,10 @@ public partial class FakeMimic : BasePlugin
     void RecordingsMenu(CCSPlayerController p, int page)
     {
         _recPage = page;
-        var entries = Names().Select(n => new MenuItem(Describe(n), pl => RecordingMenu(pl, n))).ToList();
+        var entries = Names().Select(n => new MenuItem(Describe(n), pl => RecordingMenu(pl, n))
+        {
+            Movement = n,
+        }).ToList();
         entries.Insert(0, new("Clear assignments", pl => { Say(pl, Clear()); RecordingsMenu(pl); }));
         entries.Insert(1, AutoBotRow());
         ShowPaged(p, RecordingsTitle, entries, page, RecordingsMenu, MainMenu);
@@ -1804,14 +2193,21 @@ public partial class FakeMimic : BasePlugin
         finally { _picking = null; }
     }
 
-    void RecordingMenu(CCSPlayerController p, string name)
+    static readonly string[] TeamOptions = { "T", "CT" };
+
+    int AssignedTeamIndex(string name)
     {
         var team = _replays.FirstOrDefault(r => r.Name == name && r.Bot is { IsValid: true })?.Bot?.TeamNum;
+        return team is 2 or 3 ? team.Value - 2 : -1;
+    }
+
+    void RecordingMenu(CCSPlayerController p, string name)
+    {
         Show(p, new Menu(Describe(name), new List<MenuItem>
         {
             new("Assign to a bot", _ => { })
             {
-                Kind = ApiRowKind.Choice, Options = new[] { "T", "CT" }, Selected = team is 2 or 3 ? team.Value - 2 : -1,
+                Kind = ApiRowKind.Choice, Options = TeamOptions, Selected = AssignedTeamIndex(name),
                 Choose = (pl, i) => AssignDefaultBot(pl, name, i == 0 ? "t" : "ct"),
             },
             new("Choose bot model ›", pl => PlayOnBotMenu(pl, name)),
@@ -1827,6 +2223,22 @@ public partial class FakeMimic : BasePlugin
             })),
             new("Delete", pl => { Say(pl, Delete(name)); RecordingsMenu(pl); }, Accent: true),
         }, Back: RecordingsMenu));
+    }
+
+    [ConsoleCommand("fm_open", "fm_open <section> - open a menu section")]
+    public void CmdOpen(CCSPlayerController? caller, CommandInfo cmd)
+    {
+        if ((caller ?? LocalHuman()) is not { } p || cmd.ArgCount < 2) return;
+        var section = cmd.ArgByIndex(1);
+        Action<CCSPlayerController>? open = section switch
+        {
+            "folders" => CategoriesMenu,
+            "movements" => RecordingsMenu,
+            "recording" => RecordingOptions,
+            "modules" => ModulesMenu,
+            _ => AddonRows().FirstOrDefault(row => row.Bind == "fm_open " + section)?.Pick,
+        };
+        if (open != null) Run(p, open, direct: true);
     }
 
     [ConsoleCommand("fm_menu", "fm_menu - open / close the FakeMimic menu")]
@@ -1903,7 +2315,7 @@ public partial class FakeMimic : BasePlugin
     {
         var p = caller ?? LocalHuman();
         if (p == null) return;
-        p.PrintToCenter(center);
+        if (!Overlay) p.PrintToCenter(center);
         Say(p, chat);
     }
 

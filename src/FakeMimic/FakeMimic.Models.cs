@@ -80,7 +80,7 @@ public partial class FakeMimic
         var items = entries.Skip(page * perPage).Take(perPage).ToList();
         if (pages > 1) items.Add(new($"More ({page + 1}/{pages})", pl => reopen(pl, (page + 1) % pages)));
         items.Add(new("← Back", back));
-        Show(p, new Menu(title, items));
+        Show(p, new Menu(title, items, Back: back) { View = "list", Desktop = entries });
     }
 
     void PlayOnBotMenu(CCSPlayerController p, string name)
@@ -93,22 +93,33 @@ public partial class FakeMimic
         }));
     }
 
-    void AssignDefaultBot(CCSPlayerController p, string name, string team)
+    void AssignDefaultBot(CCSPlayerController p, string name, string team, bool fromList = false)
     {
-        var model = EditsOf(name).Model;
-        AssignWithModel(p, name, team, model != "" && FactionFits(FactionOf(model), team) ? model : "");
+        AssignWithModel(p, name, team, "", fromList, useAutoPreset: true);
     }
 
-    void AssignWithModel(CCSPlayerController p, string name, string team, string model)
+    void AssignWithModel(CCSPlayerController p, string name, string team, string model, bool fromList = false, bool useAutoPreset = false)
     {
-        if (EditsOf(name).Model != model) SetModel(name, model);
-        RecordingMenu(p, name);
+        if (!fromList) RecordingMenu(p, name);
         var screen = _menu;
         Assign(name, team, s =>
         {
             Say(p, $"{s}, model: {ModelName(model)}");
-            if (ReferenceEquals(_menu, screen) && screen != null)
+            if (fromList && (_menu?.Main == true || _companion != null)) RefreshScene(p);
+            else if (fromList) Reshow(p, RecordingsTitle, RecordingsMenu);
+            else if (ReferenceEquals(_menu, screen) && screen != null)
                 Reshow(p, screen.Title, pl => RecordingMenu(pl, name));
+        }, () =>
+        {
+            var old = EditsOf(name).Model;
+            if (useAutoPreset)
+            {
+                var oldTeam = AssignedTeamIndex(name);
+                var target = team == "ct" ? 1 : 0;
+                model = (_autoBot != 0 && oldTeam != target) ? PresetModel(team)
+                    : old != "" && FactionFits(FactionOf(old), team) ? old : "";
+            }
+            if (old != model) SetModel(name, model);
         });
     }
 

@@ -76,7 +76,7 @@ public class FakeDirector : BasePlugin
         _fm.BotsStarted += ClearPreview;   // the player's own start: the preview's routes would not match
         _fm.MapCleared += OnMapCleared;
         _fm.TakeStopped += OnTakeStopped;
-        _fm.AddMainMenuItem(() => new ApiMenuItem("Demos ›", p => { _folder = null; TakesMenu(p); }) { Value = Load(LogPath(Server.MapName, _fm.Folder)).Count.ToString() });
+        _fm.AddMainMenuItem(() => new ApiMenuItem("Demos ›", p => { _folder = null; TakesMenu(p); }) { Bind = "fm_open demos", Value = Load(LogPath(Server.MapName, _fm.Folder)).Count.ToString() });
     }
 
     public override void Unload(bool hotReload) => ClearPreview();
@@ -160,6 +160,7 @@ public class FakeDirector : BasePlugin
     const int PerPage = 5;
     const int ShownFolders = 3;
 
+    int _returnPage;
     void TakesMenu(CCSPlayerController p, int page = 0)
     {
         if (_fm == null) return;
@@ -185,15 +186,40 @@ public class FakeDirector : BasePlugin
                 Choose = (pl, i) => { _sort = i; TakesMenu(pl); },
             },
         };
-        foreach (var t in takes.Skip(page * PerPage).Take(PerPage))
-            items.Add(new ApiMenuItem($"{StarText(t.Stars)}{Short(t.Demo)} · {t.Started:HH:mm}", pl => { _bot = -1; TakeMenu(pl, t.Demo); })
+        _returnPage = page;
+        ApiMenuItem Entry(TakeRecord t) =>
+            new ApiMenuItem($"{StarText(t.Stars)}{Short(t.Demo)} · {t.Started:HH:mm}", pl => { _bot = -1; TakeMenu(pl, t.Demo); })
             {
                 Value = $"{t.Seconds:0.0} s", Tone = Tone(t), Faded = DemoFile(t.Demo) == null,
-            });
+            };
+        items.AddRange(takes.Skip(page * PerPage).Take(PerPage).Select(Entry));
         if (takes.Count == 0)
             items.Add(new("No demos here yet: Record demo on the main screen", _ => { }) { Kind = ApiRowKind.Info });
         if (pages > 1) items.Add(new($"More ({page + 1}/{pages})", pl => TakesMenu(pl, (page + 1) % pages)));
-        _fm.ShowMenu(p, "Demos", items, pl => _fm.OpenModulesMenu(pl));
+        if (!_fm.DesktopAvailable) { _fm.ShowMenu(p, "Demos", items, pl => _fm.OpenModulesMenu(pl)); return; }
+        var desktop = items.Take(2).ToList();
+        var path = CurrentLog;
+        foreach (var t in takes)
+        {
+            desktop.Add(Entry(t));
+            desktop.Add(new("Rating", _ => { }) {
+                Kind = ApiRowKind.Stars, Options = Enumerable.Repeat("★", 5).ToList(), Selected = t.Stars - 1,
+                Choose = (pl, i) => {
+                    var all = Load(path);
+                    var take = all.FirstOrDefault(x => x.Demo == t.Demo);
+                    if (take != null) { take.Stars = take.Stars == i + 1 ? 0 : i + 1; Save(path, all); }
+                    TakesMenu(pl, page);
+                }
+            });
+            desktop.Add(new("Preview", pl => { if (_preview == t.Demo) StopPreview(); else Preview(pl, t); TakesMenu(pl, page); }) { On = _preview == t.Demo });
+            desktop.Add(new("Watch", pl => { if (DemoFile(t.Demo) != null) WatchMenu(pl, t.Demo, who => TakesMenu(who, page)); else TakesMenu(pl, page); }));
+            desktop.Add(new("Folder", pl => {
+                if (DemoFile(t.Demo) is { } file) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file}\"") { UseShellExecute = true });
+                TakesMenu(pl, page);
+            }));
+            desktop.Add(new("Delete demo…", pl => ConfirmDelete(pl, t.Demo, who => TakesMenu(who, page)), Accent: true));
+        }
+        _fm.ShowDesktop(p, "Demos", items, pl => _fm.OpenModulesMenu(pl), "demos", desktop);
     }
 
     void FoldersMenu(CCSPlayerController p, int page = 0)
@@ -208,7 +234,8 @@ public class FakeDirector : BasePlugin
             Value = Load(LogPath(Server.MapName, f)).Count.ToString(), On = f == Folder,
         }).ToList();
         if (pages > 1) items.Add(new($"More ({page + 1}/{pages})", pl => FoldersMenu(pl, (page + 1) % pages)));
-        _fm.ShowMenu(p, $"Demos on {Server.MapName}", items, pl => TakesMenu(pl));
+        _fm.ShowDesktop(p, $"Demos on {Server.MapName}", items, pl => TakesMenu(pl), "list",
+            folders.Select(f => new ApiMenuItem(f, pl => { _folder = f; TakesMenu(pl); }) { On = f == Folder }).ToList());
     }
 
     // ---------------- one take ----------------
@@ -269,16 +296,20 @@ public class FakeDirector : BasePlugin
             })) { Value = "chat" },
             new("Files ›", pl => FilesMenu(pl, demo)),
         };
-        _fm.ShowMenu(p, demo, items, pl => TakesMenu(pl));
+        _fm.ShowDesktop(p, demo, items, pl => TakesMenu(pl, _returnPage), "take", items);
     }
 
-    void WatchMenu(CCSPlayerController p, string demo)
+    void WatchMenu(CCSPlayerController p, string demo, Action<CCSPlayerController>? back = null)
     {
-        _fm?.ShowMenu(p, $"Watch {demo}?", new List<ApiMenuItem>
+        if (_fm == null) return;
+        var rows = new List<ApiMenuItem>
         {
             new("Leaves the map, the bots are reset", _ => { }) { Kind = ApiRowKind.Info },
             new("▶ Watch now", pl => { ClearPreview(); Watch(pl, demo); }) { Kind = ApiRowKind.Primary },
-        }, pl => TakeMenu(pl, demo));
+        };
+        Action<CCSPlayerController> goBack = back ?? (pl => TakeMenu(pl, demo));
+        if (_fm.DesktopAvailable) _fm.ShowDesktop(p, $"Watch {demo}?", rows, goBack, "list", rows);
+        else _fm.ShowMenu(p, $"Watch {demo}?", rows, goBack);
     }
 
     // playdemo has to come from the game's own console: from the server's command buffer (also after a
@@ -368,13 +399,15 @@ public class FakeDirector : BasePlugin
         return $"renamed to {name}";
     }
 
-    void ConfirmDelete(CCSPlayerController p, string demo)
+    void ConfirmDelete(CCSPlayerController p, string demo, Action<CCSPlayerController>? back = null)
     {
-        _fm?.ShowMenu(p, $"Delete {demo}.dem?", new List<ApiMenuItem>
+        if (_fm == null) return;
+        var path = CurrentLog;
+        var rows = new List<ApiMenuItem>
         {
             new($"Yes, delete {demo}.dem", pl =>
             {
-                var path = CurrentLog;
+                if (CurrentLog != path) { _fm.Say(pl, "Folder changed, nothing deleted"); TakesMenu(pl); return; }
                 var takes = Load(path);
                 takes.RemoveAll(x => x.Demo == demo);
                 Save(path, takes);
@@ -384,7 +417,10 @@ public class FakeDirector : BasePlugin
                 _fm!.Say(pl, file != null ? $"deleted {demo}.dem" : $"removed '{demo}' from the list (demo file was already gone)");
                 TakesMenu(pl);
             }, Accent: true),
-        }, pl => FilesMenu(pl, demo));
+        };
+        Action<CCSPlayerController> goBack = back ?? (pl => FilesMenu(pl, demo));
+        if (_fm.DesktopAvailable) _fm.ShowDesktop(p, $"Delete {demo}.dem?", rows, goBack, "list", rows);
+        else _fm.ShowMenu(p, $"Delete {demo}.dem?", rows, goBack);
     }
 
     // ---------------- preview on the map ----------------

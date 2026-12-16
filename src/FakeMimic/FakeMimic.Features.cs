@@ -27,6 +27,8 @@ public class RecordingEdits
     public float Dx, Dy, Dz, Yaw;    // path moved by (Dx,Dy,Dz) after turning it by Yaw around its start
     public bool DieAtEnd;
     public string Model = "";        // character model of the bot, "" = team default (FakeMimic.Models.cs)
+    public string BotName = "";      // empty = use the movement name
+    public int PrimaryReplacement, PistolReplacement; // 0 preserves the recorded slot
     public string Skins = "";        // weapon paints, knife, gloves of the bot (SkinSet text, FakeMimic.Skins.cs)
 
     public static RecordingEdits Load(string path)
@@ -48,7 +50,10 @@ public class RecordingEdits
                 case "yaw": e.Yaw = F(); break;
                 case "die_at_end": e.DieAtEnd = v == "1"; break;
                 case "model": e.Model = v; break;
+                case "bot_name": e.BotName = v; break;
                 case "skins": e.Skins = v; break;
+                case "primary_weapon": int.TryParse(v, out e.PrimaryReplacement); break;
+                case "pistol_weapon": int.TryParse(v, out e.PistolReplacement); break;
             }
         }
         return e;
@@ -63,7 +68,9 @@ public class RecordingEdits
             $"dx={Dx.ToString(ci)}", $"dy={Dy.ToString(ci)}", $"dz={Dz.ToString(ci)}", $"yaw={Yaw.ToString(ci)}",
             $"die_at_end={(DieAtEnd ? 1 : 0)}",
             $"model={Model}",
+            $"bot_name={BotName}",
             $"skins={Skins}",
+            $"primary_weapon={PrimaryReplacement}", $"pistol_weapon={PistolReplacement}",
         });
     }
 
@@ -201,7 +208,15 @@ public partial class FakeMimic
     [GameEventHandler]
     public HookResult OnSpawnGod(EventPlayerSpawn ev, GameEventInfo info)
     {
-        if (_god == 2 && ev.Userid is { IsValid: true, IsBot: false } p) Server.NextFrame(() => { if (p.IsValid) { _ghostAs.Clear(); ApplyGod(p); } });
+        if (ev.Userid is { IsValid: true, IsBot: false } p)
+        {
+            if (_god == 2) Server.NextFrame(() => { if (p.IsValid) { _ghostAs.Clear(); ApplyGod(p); } });
+            if (!_stopMovementOnDeath && _recName is { } recording && p == _recPlayer)
+                Server.NextFrame(() => {
+                    if (_recName == recording && p.IsValid && p == _recPlayer &&
+                        p.PlayerPawn.Value is { IsValid: true } pawn) _bc?.SetReplayPawn(p.Slot, pawn.Handle);
+                });
+        }
         return HookResult.Continue;
     }
 
@@ -217,7 +232,7 @@ public partial class FakeMimic
     [ConsoleCommand("fm_collisions", "fm_collisions <0|1> - bots stop in front of players instead of going through")]
     public void CmdCollisions(CCSPlayerController? caller, CommandInfo cmd)
     {
-        SetCollide(cmd.ArgByIndex(1) != "0");
+        SetCollide(cmd.ArgCount < 2 ? !_collide : cmd.ArgByIndex(1) != "0");
         cmd.ReplyToCommand($"[FM] collisions {(_collide ? "on" : "off")}");
     }
 
@@ -443,6 +458,7 @@ public partial class FakeMimic
             removed++;
         }
         Server.ExecuteCommand("ragdoll_cleanup_all; shatterglass_cleanup");
+        RestoreOfficeWindows();
         foreach (var p in FakeDemoPlayers.All().Where(p => p is { IsValid: true, IsBot: false, IsHLTV: false }))
             new EventRoundStart(true).FireEventToClient(p);   // the game clears its decals
         if (removed > 0) Server.PrintToConsole($"[FM] map cleared: {removed} leftovers");
@@ -639,20 +655,100 @@ public partial class FakeMimic
                 : [])
             .ToList();
 
+    public sealed class CfgBindingCheck
+    {
+        public string status { get; set; } = "";
+        public string reason { get; set; } = "";
+        public string removed { get; set; } = "";
+        public string menu { get; set; } = "";
+        public string recovery { get; set; } = "";
+        public bool autoSkipped { get; set; }
+    }
+
+    Dictionary<string, CfgBindingCheck> ReadCfgBindings()
+    {
+        try
+        {
+            string path = Path.Combine(OwnCfgDir, "_fakedemo-bindings.json");
+            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, CfgBindingCheck>>(
+                File.ReadAllText(path)) ?? new();
+        }
+        catch (IOException) { return new(); }
+        catch (System.Text.Json.JsonException) { return new(); }
+    }
+
     void ConfigsMenu(CCSPlayerController p) => ConfigsMenu(p, 0);
 
     void ConfigsMenu(CCSPlayerController p, int page)
     {
-        var entries = OwnCfgs().Select(c => new MenuItem(c.StartsWith("auto/") ? c[5..] : c, pl =>
+        var checks = ReadCfgBindings();
+        var entries = new List<MenuItem>();
+        foreach (var c in OwnCfgs().Where(c => System.Text.RegularExpressions.Regex.IsMatch(c, @"\A(?:auto/)?[A-Za-z0-9_-]+\z")))
         {
-            Server.ExecuteCommand($"exec fdc/{c}");
-            Say(pl, $"config '{c}' run (unfake puts your binds back)");
-            ConfigsMenu(pl, page);
-        }) { Value = c.StartsWith("auto/") ? "auto" : null }).ToList();
+            var auto = c.StartsWith("auto/", StringComparison.Ordinal);
+            checks.TryGetValue(c, out var check);
+            var state = check?.status ?? "";
+            var marker = state == "repair" || state == "unknown" || state == ""
+                ? (auto && check?.autoSkipped == true ? "cfg-auto-held" : "cfg-check")
+                : (auto ? "auto" : "cfg");
+            entries.Add(new(auto ? c[5..] : c, pl => ReviewOwnCfg(pl, c, page, check)) { Value = marker });
+        }
         if (entries.Count == 0)
             entries.Add(new("Put .cfg files into Documents\\FakeDemo\\configs", _ => { }) { Kind = ApiRowKind.Info });
         entries.Add(new("Your binds back (unfake)", pl => { Server.ExecuteCommand("exec fd_unfake"); Say(pl, "your binds back; fake keys: exec fd_user"); ConfigsMenu(pl, page); }));
-        ShowPaged(p, "Your configs", entries, page, ConfigsMenu, ModulesMenu);
+        ShowPaged(p, "Your configs", entries, page, ConfigsMenu, BackFromModule);
+    }
+
+    [ConsoleCommand("fm_cfg_review", "Review a staged FakeDemo config before running it")]
+    public void CmdCfgReview(CCSPlayerController? caller, CommandInfo cmd)
+    {
+        if ((caller ?? LocalHuman()) is not { IsValid: true, IsBot: false } player) return;
+        var name = cmd.ArgByIndex(1).ToLowerInvariant();
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"\A(?:auto/)?[A-Za-z0-9_-]+\z")
+            || !File.Exists(Path.Combine(OwnCfgDir, name + ".cfg"))) return;
+        var checks = ReadCfgBindings();
+        checks.TryGetValue(name, out var check);
+        ReviewOwnCfg(player, name, 0, check);
+    }
+
+    void ReviewOwnCfg(CCSPlayerController player, string cfg, int page, CfgBindingCheck? check)
+    {
+        if (check?.status == "ok")
+        {
+            RunOwnCfg(player, cfg, page, false);
+            return;
+        }
+        var recoveryFile = Path.Combine(OwnCfgDir, "__fd_recover", cfg + ".cfg");
+        if (check?.status == "repair" && File.Exists(recoveryFile) &&
+            System.Text.RegularExpressions.Regex.IsMatch(check.recovery, @"\A[A-Za-z0-9.,/\[\]\x60-]+\z"))
+        {
+            var confirm = new List<MenuItem> {
+                new($"CFG может убрать доступ к меню: {check.removed}.", _ => { }) { Kind = ApiRowKind.Info },
+                new($"Запустить и назначить меню на {check.recovery} на эту сессию",
+                    pl => RunOwnCfg(pl, cfg, page, true)),
+                new("Отмена", pl => ConfigsMenu(pl, page)),
+            };
+            ShowPaged(player, "Конфликт клавиш", confirm, 0,
+                (pl, _) => ConfigsMenu(pl, page), pl => ConfigsMenu(pl, page));
+            return;
+        }
+        var info = new List<MenuItem> {
+            new(string.IsNullOrEmpty(check?.reason)
+                ? "Нет результата проверки. Перезапусти FakeDemo, чтобы обновить копии CFG."
+                : $"CFG не запущен: {check.reason}", _ => { }) { Kind = ApiRowKind.Info },
+            new("Назад", pl => ConfigsMenu(pl, page)),
+        };
+        ShowPaged(player, "Проверка конфига", info, 0,
+            (pl, _) => ConfigsMenu(pl, page), pl => ConfigsMenu(pl, page));
+    }
+
+    void RunOwnCfg(CCSPlayerController player, string cfg, int page, bool recover)
+    {
+        string path = recover ? $"__fd_recover/{cfg}" : cfg;
+        if (!File.Exists(Path.Combine(OwnCfgDir, path + ".cfg"))) return;
+        Server.ExecuteCommand($"exec fdc/{path}");
+        Say(player, $"config '{cfg}' run (unfake puts your binds back)");
+        ConfigsMenu(player, page);
     }
 
     // a hot reload: the cvars go back on, or the new instance found them off and nobody respawned
@@ -695,10 +791,10 @@ public partial class FakeMimic
     {
         var victim = ev.Userid;
         if (victim is not { IsValid: true }) return HookResult.Continue;
-        // the player died: what was being recorded is spoiled
+        // Takes still stop on death; a movement can continue if its recording option allows it.
         if (!victim.IsBot && !victim.IsHLTV)
         {
-            if (_recName != null && victim == _recPlayer) Say(victim, CancelRec("cancelled, you died"));
+            if (_stopMovementOnDeath && _recName != null && victim == _recPlayer) Say(victim, CancelRec("cancelled, you died"));
             if (_take != null) Say(victim, CancelTake("cancelled, you died"));
         }
         var r = _replays.FirstOrDefault(x => x.Bot == victim);

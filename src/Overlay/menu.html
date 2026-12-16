@@ -96,6 +96,10 @@ body { font-family: Bahnschrift, "Segoe UI", sans-serif; display: inline-block; 
 }
 .Opt:hover { background: #ffffff1a; }
 .Opt.Sel { background: #e4ae39; color: #11141a; }
+.Quick { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.Quick .Item { flex: 1; min-width: 0; margin-top: 0; }
+.Quick .Item:hover { transform: translateX(4px); }
+.Quick .Opts { flex: 0 0 100px; margin-top: 0; }
 .Stars .Opts { background: none; }
 .Stars .Opt { font-size: 22px; color: #ffffff38; }
 .Stars .Opt:hover { background: none; color: #ffd98a; }
@@ -151,28 +155,312 @@ body { font-family: Bahnschrift, "Segoe UI", sans-serif; display: inline-block; 
 #grip::before, #grip::after { content: ""; position: absolute; right: 4px; bottom: 4px; background: #e4ae39; border-radius: 1px; }
 #grip::before { width: 10px; height: 2px; }
 #grip::after { width: 2px; height: 10px; }
+.BindKey { color: #ffce70; font: bold 15px Bahnschrift; padding: 4px 8px; border-radius: 6px; background: #1015207a; margin-right: 10px; }
+.Header button, #keys button { font: 16px Bahnschrift, "Segoe UI"; border: 0; border-radius: 9px; color: white; background: #ffffff19; padding: 9px 12px; cursor: pointer; }
+#dismiss { margin: 6px 0 0 6px; font-size: 20px; line-height: 19px; }
+#dismiss:hover { background: #b94138; }
+.Companion .Key { visibility: hidden; }
+#keysBtn { margin-top: 6px; }
+#keys button:hover, #keysBtn:hover { background: #ffffff30; }
+#keys { color: white; font-size: 19px; }
+#keys .List { max-height: 430px; overflow-y: auto; overflow-x: hidden; scrollbar-color: #ffffff55 transparent; scrollbar-width: thin; }
+#keys .List button { width: 100%; margin: 0 0 4px; display: flex; gap: 8px; justify-content: space-between; text-align: left; }
+#keys b { color: #ffce70; }
+#keys p { margin: 12px 4px; }
+#keys button { margin: 3px 4px 3px 0; }
+#keys .Reset { color: #ffce70; }
+#keys .Board { padding: 6px 0; }
+#keys .Board button { font-size: 14px; padding: 7px 0; width: 30px; }
+#keys .Board .Taken { color: #ffce70; }
+#keys .Board .Active { color: #181f28; background: #ffce70; }
+#menu.Editor { width: 574px; background: #141820ed; color:#e8eaf0; }
+.Editor #rows { max-height: 720px; overflow:auto; scrollbar-width:thin; scrollbar-color:#59616e transparent; padding-right:4px; }
+.Editor .Header { margin-bottom:10px; }
+.Editor .Title { font-size:23px; overflow-wrap:anywhere; }
+.Editor .Row { animation:none; }
+.Editor .Item { height:39px; }
+.Editor .Item:hover { transform:none; }
+.Editor .Key { display:none; }
+.Editor .ItemText { margin-left:12px; font-size:16px; }
+.Editor .Cards { flex-wrap:wrap; gap:4px; }
+.Editor .Card { flex:none; }
+.Bar,.Track,.Strip { display:flex; gap:5px; align-items:center; margin:5px 0; }
+.Bar { flex-wrap:wrap; }
+.Editor #rows :is(button,input,select), #keys input {
+  min-width:0; max-width:100%; box-sizing:border-box; font:16px Bahnschrift,"Segoe UI";
+  background:#282f3a; color:#e6e9ef; border:1px solid #ffffff0f; border-radius:9px; padding:8px 10px;
+}
+.Editor #rows button { cursor:pointer; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.Editor #rows button:hover { background:#414955; border-color:#ffffff30; }
+.Editor #rows button.Active { background:#e4ae39; color:#171a20; }
+.Editor #rows button.Danger { color:#ff9483; }
+.Editor #rows .Grow { flex:1; text-align:left; }
+.Editor #rows .Track { background:#ffffff08; border-radius:11px; padding:4px; gap:4px; }
+.Editor #rows .Track.Marked { box-shadow:inset 3px 0 #e4ae39; background:#e4ae3912; }
+.Editor #rows .Track button { padding:7px; }
+.Editor #rows .Track .Face { background-size:cover; width:36px; height:36px; }
+.Editor #rows .Track input[type=number] { width:78px; padding:6px; }
+.Editor #rows .Tiny { font-size:14px; padding:6px 8px; }
+.Editor #rows .Rail { position:relative; height:28px; flex:1; background:#0f1219; border-radius:7px; overflow:hidden; touch-action:none; }
+.Rail i { position:absolute; top:4px; bottom:4px; background:#e4ae39; border-radius:5px; cursor:ew-resize; }
+.Rail:before { content:""; position:absolute; left:var(--zero); height:100%; border-left:1px solid white; z-index:1; pointer-events:none; }
+.Hint { font-size:14px; color:#aab3c3; margin:8px 0; }
+.Editor input { accent-color:#e4ae39; user-select:text; }
+.Editor #rows .Search { flex:1; background:#10141b; }
+.Editor .Strip select { flex:1; }
+.Editor .Strip .Row { flex:1; min-width:0; }
+.Editor .Strip .Opts { margin:0; }
+.Editor .Strip .Opt { min-width:32px; }
+.Editor .Strip .Item { margin:0; }
+.Editor .Strip .Stars .Item { display:none; }
+.Editor .Strip .Stars { max-width:193px; }
+.Editor .Strip .Stars .Opt { margin:0; }
+.Editor .Tile { width:121px; display:flex; flex-direction:column; gap:3px; }
+.Editor .Tile .Portrait { margin:auto; }
+.Editor .Tile .CardName { color:inherit; max-width:100%; }
+.Editor .Deck { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+.Editor .Sticky { position:sticky; top:0; z-index:2; background:#191e27; padding:4px; border-radius:10px; }
+.Editor .Divider { margin-top:10px; }
+:root { --gold:#ffca61; --curve:cubic-bezier(.18,.75,.3,1); }
+body { font:16px "Segoe UI",sans-serif; color:#f4f6fa }
+#menu { display:flex; flex-direction:column; padding:16px 21px 20px; border-color:#46505d; overflow:visible }
+#menu.Editor,#menu { background:rgb(20 25 32 / var(--opacity,.96)); border-radius:17px }
+#rows,#keys,.Editor #rows { min-height:0; max-height:none; overflow:auto; scrollbar-width:thin; scrollbar-color:#556070 transparent; flex:1; padding:0 2px }
+#head { align-items:center; gap:5px; margin:0 0 15px; flex:none }
+.Heading { display:flex; align-items:center; gap:12px; min-width:0; border-left:5px solid var(--gold); padding-left:10px }
+.Brand,.Editor .Title,.Title { font:700 17px "Segoe UI"; letter-spacing:0; color:white; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.Title,.Editor .Title { font-weight:400; color:#aab4c3; font-size:15px; flex:1 }
+#head button,#keysBtn,#dismiss { background:transparent; color:#b7c1ce; margin:0; padding:5px 8px }
+#head button:hover { background:#ffffff20 }
+#head .Active { color:var(--gold); background:#ffca6115 }
+#head #god.Active { color:#9fead7; background:#204039 }
+#menu #rows :is(button,input,select),#keys button,#keys input { font:600 16px "Segoe UI"; border:1px solid transparent; background-color:#252e3a; padding:10px 12px; border-radius:10px; transition:background-color .16s var(--curve),transform .16s var(--curve) }
+#menu #rows button:hover,#keys button:hover { background-color:#394556 }
+#menu #rows button.Active,#menu #rows button[aria-pressed=true]:is([data-opens-panel],[data-opens-module]),#keys .Active { background:var(--gold); color:#141920 }
+#menu #rows button.Danger { color:#ff9483; background:#392529 }
+#menu.LegacyRows #rows .Item { background:#252e3a; margin:4px 0; border:1px solid transparent; border-radius:10px; padding:8px; }
+#menu.LegacyRows #rows .Item:not(.Close):hover { background:#394556; }
+#menu.LegacyRows #rows .Item.Accent { color:#ff9483; background:#392529; }
+#menu.LegacyRows #rows .Item .Key { background:#ffffff0d; color:#b7c1ce; border-radius:6px; }
+#menu.LegacyRows #rows .Opts,.LegacyRows #rows .Swatches { background:transparent; }
+#menu #rows button.Tiny { font-size:14px; padding:7px }
+#menu #rows .Track { background:#202833; margin:7px 0; padding:6px; border:1px solid transparent }
+#menu #rows .Track:hover,#menu #rows .Track.Marked { border-color:var(--gold); box-shadow:none }
+#menu #rows .Track button { background:transparent; padding:6px; border-radius:7px }
+#menu #rows .Track button:hover { background:#ffffff14 }
+#menu #rows .Track .T { color:var(--gold); background:#493b2c }
+#menu #rows .Track .CT { color:#9bd1ff; background:#293e57 }
+#menu #rows .Hero { font-size:26px; background:transparent; padding-left:0; font-weight:700 }
+#menu #rows input { accent-color:var(--gold); user-select:text }
+#menu #rows .Search,#keys input { width:100%; min-width:0; background:#202836 }
+#menu #rows .Sticky { background:#151b23; padding:0 0 6px }
+#menu #rows .ActionFooter { position:sticky; bottom:0; z-index:3; padding:0; }
+.RecDot { display:inline-block; width:.65em; height:.65em; margin-right:.45em; border-radius:50%; background:#ff434d; }
+.RecDot.Pulse { animation:fd-rec-pulse 1.15s ease-in-out infinite; }
+@keyframes fd-rec-pulse { 50% { opacity:.15 } }
+.PromptText { width:100%; min-width:0; padding:8px; border-radius:8px; background:#202836; }
+.Strip { margin:9px 0; gap:8px }
+.Strip>* { min-width:0 }
+.Strip>button:only-child,.Strip>.Grow,.Strip>strong { flex:1 }
+.Strip>strong { overflow:hidden; text-overflow:ellipsis }
+.Bar { margin:9px 0 }
+.Hint { font:14px "Segoe UI"; color:#abb6c6 }
+.Rule { margin-top:16px; padding-top:12px; border-top:1px solid #ffffff20 }
+.Deck,.Editor .Deck { grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px }
+.Editor .Tile { width:auto; position:relative }
+.Tile>button:first-child { width:100%; height:100% }
+#menu #rows .Tile .Tiny { position:absolute; right:3px; top:3px; padding:2px 6px; background:#141920bb; color:var(--gold) }
+.Picture { display:block; object-fit:contain; height:78px; width:100%; pointer-events:none }
+.Track .Picture { width:29px; height:22px; filter:grayscale(1) brightness(1.7); opacity:.72 }
+.Rail i { background:var(--gold); color:#191e27; font:bold 13px "Segoe UI"; padding:3px; box-sizing:border-box; white-space:nowrap; overflow:hidden }
+.Rail i.Blue { background:#477097; color:white }
+.Rail i.Gray { background:#475260; color:white }
+.Rail .Needle { position:absolute; width:2px; height:100%; background:#fff; z-index:2; pointer-events:none }
+.Edge { position:absolute; z-index:10; touch-action:none }
+.SwatchColor { width:29px; height:29px; border-radius:50%; display:inline-block; flex:none }
+#menu #rows button.SwatchColor { border-radius:50%; padding:0; border:2px solid #ffffff50 }
+.Spectrum { height:174px; border-radius:10px; cursor:crosshair; touch-action:none; position:relative }
+.Spectrum i { position:absolute; border:2px solid white; box-shadow:0 0 3px #000; border-radius:50%; width:13px; height:13px; transform:translate(-50%,-50%); pointer-events:none }
+#menu #rows .Hue { width:100%; appearance:none; padding:0; height:16px; background:linear-gradient(90deg,red,yellow,lime,cyan,blue,magenta,red) }
+.Thumb { transition:transform .2s var(--curve) }
+.On .Switch,.Opt.Sel { background:var(--gold) }
+.NoMotion * { animation:none!important; transition:none!important }
+.Toast { position:absolute; z-index:12; border-radius:10px; background:#273243; padding:12px; box-shadow:0 5px 16px #0006; pointer-events:none }
+#keys [hidden] { display:none }
+.Strip>.Picker { flex:1; min-width:0 }
+#menu .Picker { text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100% }
+.Picker::after { content:"⌄"; float:right; margin-left:6px; color:var(--gold) }
+.Choices { position:absolute; z-index:20; overflow-y:auto; padding:4px; background:#151c26; border:1px solid #536173; border-radius:11px; box-shadow:0 6px 16px #0009; scrollbar-width:thin; box-sizing:border-box }
+.Choices button { display:block; text-align:left; background:transparent; color:white; border:0; border-radius:7px; padding:8px; width:100%; font:15px "Segoe UI"; overflow-wrap:anywhere; cursor:pointer }
+.Choices button:is(:hover,:focus-visible) { background:#394556 }
+.Choices button[aria-selected=true] { color:#141920; background:var(--gold) }
+#menu { transition:background-color .15s ease }
+#menu #rows button[aria-pressed=true] { background:var(--gold); color:#141920 }
+#menu #rows .Offset { position:sticky; bottom:0; z-index:3; background:#161c25; padding:4px; border-radius:10px }
+.Steps { display:flex; flex-direction:column; gap:1px }
+#menu #rows .Steps button { padding:1px 9px; font-size:12px; border-radius:5px }
+#keys select { min-width:0; flex:1; background:#252e3a; color:white; border:none; padding:9px; border-radius:9px; font:15px "Segoe UI" }
+#menu #rows .Hue { box-sizing:border-box; width:calc(100% - 6px) }
+#menu #rows .Track .Hint { flex:none }
+#menu #rows .Track .Grow { min-width:36px }
+.Editor #rows .Strip .Stars .Opt { min-width:20px }
+#menu #rows .Tile button:first-child { padding:8px 4px }
+.Editor #rows .Strip .Stars { max-width:142px }
+.Editor .Strip .Stars .Opts { width:100% }
+.Picture[hidden] { display:none }
+#menu #rows .FaceRow { display:flex; text-align:left; align-items:center; gap:16px }
+.FaceRow .Picture { width:92px; height:56px }
+#grip { pointer-events:none }
 </style>
 </head>
 <body>
 <div id="menu">
-  <div class="Header" id="head"><div class="Heading"><div class="Brand">FAKEMIMIC</div><div class="Title" id="title"></div></div></div>
+  <div class="Header" id="head"><div class="Heading"><div class="Brand">FakeDemo</div><div class="Title" id="title"></div></div><button hidden id="god"></button><button hidden id="pin" title="Закрепить при открытии по H">◇</button><button hidden id="keysBtn">Клавиши</button><button hidden id="dismiss" title="Закрыть окно">×</button></div>
+  <div id="keys" hidden></div>
   <div id="rows"></div>
   <div id="grip"></div>
 </div>
 <script>
 const host = window.chrome && window.chrome.webview;
 const send = m => host && host.postMessage(m);
-const click = id => send("cmd fm_click " + id);
+const click = id => send("cmd fm_click " + (screen.companion ? "main " : screen.module ? "module " : "") + id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const menu = document.getElementById("menu");
 let size = 0;   // -20..40 as in the plugin: zoom 0.4 .. 1.3 (the HUD stops at 0 = 0.7)
 
-document.getElementById("head").addEventListener("mousedown", e => { if (e.button === 0) send("drag"); });
+document.getElementById("head").addEventListener("mousedown", e => { if (e.button === 0 && !e.target.closest("button")) send("drag"); });
+const dismiss = document.getElementById("dismiss");
+dismiss.onclick = () => {
+  cancelClick();
+  if(!panel.hidden){backKey();return;}
+  if(screen.ask!=null){send("text ");return;}
+  if(screen.panel) {
+    if(screen.panel==="settings") send("commitScale "+prefs.scale);
+    store("pin."+screen.panel,false);send(`panel ${screen.panel} 0`);
+  }
+  else if(detail && screen.view==="scene") { detail="";context="";redraw(); }
+  else { if(screen.module) store("pin."+screen.module,false); click(screen.module ? "close" : "b9"); }
+};
+
+const keysBtn = document.getElementById("keysBtn"), panel = document.getElementById("keys");
+let actions = [], screen, editing, pending = false, fromList = false, resetting = false;
+const changedKey = a => a.defaultKey != null && a.key.toUpperCase() !== a.defaultKey.toUpperCase();
+const button = (text, fn) => { const b = el("button", "", text); b.onclick = fn; return b; };
+const owner = key => key && actions.find(a => a.key.toUpperCase() === key.toUpperCase());
+function showKeys(open) {
+  panel.hidden = !open;
+  document.getElementById("rows").hidden = open;
+  keysBtn.textContent = open ? "Назад" : "Клавиши";
+  panel.replaceChildren();
+  keysBtn.hidden = !open;
+  editing = null;
+  resetting = false;
+  send(open ? "capture" : "release");
+  if(screen&&!screen.closed){geometry(screen);document.querySelector(".Brand").textContent=open?"Клавиши":brand;}
+  fit();
+}
+function listKeys() {
+  showKeys(true);
+  const list = el("div", "List");
+  const search = el("input", ""); search.placeholder = "Поиск действия или клавиши";
+  const category=a=>a.id.split(/[ _]/)[0],groups=[...new Set(actions.map(category))];
+  const section=dropdown(["Все разделы",...groups],0,filter),assigned=dropdown(["Все бинды","Назначены","Свободны","Изменены"],0,filter);
+  function filter(){
+    actions.forEach((a,i)=>list.children[i].hidden=!list.children[i].textContent.toLowerCase().includes(search.value.toLowerCase()) ||
+      (section.selectedIndex>0&&groups[section.selectedIndex-1]!==category(a)) ||
+      ![true,!!a.key,!a.key,changedKey(a)][assigned.selectedIndex]);
+    fit();
+  }
+  search.oninput=filter;
+  panel.append(search,strip(section,assigned));
+  for (const a of actions) {
+    const b = button(a.text, () => editKey(a, true));
+    b.append(el("b", "", a.key.toUpperCase() || "—"));
+    list.append(b);
+  }
+  panel.append(list);
+  const count = actions.filter(changedKey).length;
+  if (count) {
+    const reset = button("Сбросить все по умолчанию", () => {
+      showKeys(true);
+      resetting = true;
+      panel.append(el("p", "", "Вернуть стандартные клавиши FakeDemo?"),
+        el("p", "", `Изменённых назначений: ${count}. Снятые клавиши тоже вернутся.`),
+        el("div", "Conflict"), button("Сбросить все", () => {
+          if (pending) return;
+          pending = true;
+          send("bind reset-all");
+        }), button("Отмена · Esc", backKey));
+    });
+    reset.className = "Reset";
+    panel.append(reset);
+  }
+}
+function backKey() {
+  if (pending) return;
+  if (resetting || (editing && fromList)) listKeys(); else showKeys(false);
+}
+keysBtn.onclick = () => panel.hidden ? listKeys() : backKey();
+function editKey(a, list = false) {
+  showKeys(true);
+  editing = a; fromList = list;
+  panel.append(el("p", "", a.text), el("b", "", "Сейчас: " + (a.key.toUpperCase() || "—")));
+  const board = el("div", "Board");
+  for (const line of ["F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12", "q w e r t y u i o p [ ]", "a s d f g h j k l", "z x c v b n m , . /"]) {
+    const group = el("div");
+    for (const key of line.split(" ")) {
+      const b = button(key.toUpperCase(), () => chooseKey(key)), used = owner(key);
+      if (used) { b.title = used.text; b.className = used === a ? "Active" : "Taken"; }
+      group.append(b);
+    }
+    board.append(group);
+  }
+  panel.append(board, el("p", "", "Нажмите клавишу или кнопку мыши 3–5"), el("div", "Conflict"));
+  if (changedKey(a)) {
+    const reset = button("По умолчанию · " + (a.defaultKey.toUpperCase() || "без клавиши"), () => chooseKey(a.defaultKey));
+    reset.className = "Reset";
+    panel.append(reset);
+  }
+  if (a.key && a.defaultKey !== "") panel.append(button("Снять назначение", () => chooseKey("")));
+  panel.append(button("Отмена · Esc", backKey));
+}
+function chooseKey(key, confirmed = false) {
+  if (!editing || pending) return;
+  const conflict = panel.querySelector(".Conflict"), used = owner(key);
+  conflict.replaceChildren();
+  if (key == null) conflict.append(el("p", "", "Недоступная клавиша. 1–9 заняты меню."));
+  else if (!confirmed && used && used !== editing) {
+    conflict.append(el("p", "", `${key.toUpperCase()} — ${used.text}`), button("Заменить", () => chooseKey(key, true)));
+  } else {
+    pending = true;
+    send("bind " + JSON.stringify({ Cmd: editing.id, Key: key }));
+  }
+  fit();
+}
+const codes = { Digit0:"0", Enter:"ENTER", Backspace:"BACKSPACE", Delete:"DEL", Insert:"INS", Home:"HOME", End:"END",
+  PageUp:"PGUP", PageDown:"PGDN", Tab:"TAB", Space:"SPACE", ArrowLeft:"LEFTARROW", ArrowRight:"RIGHTARROW",
+  ArrowUp:"UPARROW", ArrowDown:"DOWNARROW", ShiftLeft:"SHIFT", ShiftRight:"RSHIFT", ControlLeft:"CTRL",
+  ControlRight:"RCTRL", AltLeft:"ALT", AltRight:"RALT", CapsLock:"CAPSLOCK", Pause:"PAUSE", Comma:",", Period:".",
+  Minus:"-", Equal:"=", BracketLeft:"[", BracketRight:"]", Semicolon:"SEMICOLON", Quote:"'", Slash:"/", Backslash:"\\" };
+document.addEventListener("keydown", e => {
+  if (panel.hidden || (!editing && e.target.matches("input") && e.code!=="Escape")) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === "Escape") backKey();
+  else if (editing) chooseKey(/^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() :
+    /^F([1-9]|1[0-2])$/.test(e.code) ? e.code : codes[e.code]);
+}, true);
+panel.onmousedown = e => {
+  if (editing && [1,3,4].includes(e.button)) { e.preventDefault(); chooseKey("MOUSE" + (e.button === 1 ? 3 : e.button + 1)); }
+};
 
 function row(r, n, rows) {
+  const pick = (id, value = -1) => screen.view ? ui("row", n - 1, value) : click(id);
+  const quick = r.kind === "Movement";
   const k = r.kind, segs = k === "Choice" || k === "Stars";
   const nested = i => i >= 0 && i < rows.length && rows[i].sub;
   const cls = ["Row"];
+  if (quick) cls.push("Quick");
   if (k === "Toggle" || k === "BigToggle") cls.push("Tog");
   if (k === "BigToggle" || k === "Primary") cls.push("Big");
   if (k === "Primary") cls.push("Prim");
@@ -189,14 +477,22 @@ function row(r, n, rows) {
   const b = el("div", "Item" + (r.accent ? " Accent" : ""));
   b.append(el("div", "Key", n), el("div", "ItemText", r.t));
   if (r.val) b.append(el("div", "Val", r.val));
+  const action = actions.find(a => a.id === r.bind);
+  if (action) {
+    b.append(el("span", "BindKey", action.key.toUpperCase() || "—"));
+    w.title = "ПКМ · " + action.text;
+    w.oncontextmenu = e => { e.preventDefault(); editKey(action); };
+  }
   if (k === "Toggle" || k === "BigToggle") { const s = el("div", "Switch"); s.append(el("div", "Thumb")); b.append(s); }
-  if (!w.classList.contains("Head") && k !== "Info") b.onclick = () => click("b" + n);
+  if (!w.classList.contains("Head") && k !== "Info") b.onclick = () => pick("b" + n);
   w.append(b);
-  if (segs && r.opts) {
+  if (quick) b.title = r.t;
+  if ((quick || segs) && r.opts) {
     const o = el("div", "Opts");
     r.opts.forEach((t, i) => {
-      const s = el("div", "Opt" + (k === "Choice" && r.sel === i ? " Sel" : k === "Stars" && i <= r.sel ? " Lit" : ""), t);
-      s.onclick = () => click(`o${n}_${i}`);
+      const s = el("div", "Opt" + ((quick || k === "Choice") && r.sel === i ? " Sel" : k === "Stars" && i <= r.sel ? " Lit" : ""), t);
+      if (quick) s.title = `Assign to ${t} · ${r.t}`;
+      s.onclick = () => pick(`${quick ? "q" : "o"}${n}_${i}`, i);
       o.append(s);
     });
     w.append(o);
@@ -206,7 +502,7 @@ function row(r, n, rows) {
     r.sw.forEach(([a, c], i) => {
       const s = el("div", "Swatch" + (r.sel === i ? " Sel" : ""));
       s.append(el("div", "C" + a), el("div", "C" + c));
-      s.onclick = () => click(`w${n}_${i}`);
+      s.onclick = () => pick(`w${n}_${i}`, i);
       o.append(s);
     });
     w.append(o);
@@ -218,7 +514,7 @@ function row(r, n, rows) {
       const p = el("div", "Portrait");
       p.style.backgroundImage = `url("https://fm.portraits/${c.p}.png?2")`;   // ?2: the filled CT picture, not the cached outline
       s.append(p, el("div", "CardName", c.t), el("div", "CardSub", c.s));
-      s.onclick = () => click(`c${n}_${i}`);
+      s.onclick = () => pick(`c${n}_${i}`, i);
       o.append(s);
     });
     w.append(o);
@@ -226,85 +522,1116 @@ function row(r, n, rows) {
   return w;
 }
 
-function zoom() { return 0.7 + size * 0.015; }
+function zoom() { return (0.7 + size * 0.015)*displayScale/100; }
 
+let fitFrame=0,lastSize="";
+function fitNow() {
+  const z=zoom(), w=menu.offsetWidth*z,h=menu.offsetHeight*z;
+  const message=`size ${w+60*z} ${h+70*z} ${30*z} ${24*z} ${w} ${h} ${17*z} ${dx} ${dy}`;
+  if(message!==lastSize){lastSize=message;send(message);}
+}
 function fit() {
-  requestAnimationFrame(() => {
-    const page = document.body.getBoundingClientRect(), box = menu.getBoundingClientRect();
-    send(`size ${page.width} ${page.height} ${box.left} ${box.top} ${box.width} ${box.height} ${20 * zoom()}`);
-  });
+  if(previewDrawingScale!==null)return;
+  if(document.hidden||resizing||scaleFrame){if(fitFrame)cancelAnimationFrame(fitFrame);fitFrame=0;fitNow();}
+  else if(!fitFrame)fitFrame=requestAnimationFrame(()=>{fitFrame=0;fitNow();});
 }
 
-let last = "";
+const ui = (op, ids = 0, value = -1) => click(`ui_${screen.revision}_${op}_${ids}_${value}`);
+const bar = (...nodes) => { const b = el("div", "Bar"); b.append(...nodes); return b; };
+const strip = (...nodes) => { const b = bar(...nodes); b.className = "Strip"; return b; };
+function tool(text, fn, cls = "", title = text) {
+  const b = button(text, fn); b.className = cls; b.title = title; return b;
+}
+function bound(text, fn, id, cls = "") {
+  const a = actions.find(x => x.id === id);
+  const b = tool(text, fn, cls, a ? `${a.text} · ПКМ: клавиша` : text);
+  if (a) b.oncontextmenu = e => { e.preventDefault(); editKey(a); };
+  return b;
+}
+function dropdown(labels, selected, change) {
+  const s=tool(labels[selected]??"—",()=>{
+    const same=popup?.owner===s;
+    closePopup();
+    if(same||!labels.length)return;
+    const box=el("div","Choices");box.setAttribute("role","listbox");
+    const bounds=menu.getBoundingClientRect(),at=s.getBoundingClientRect(),z=bounds.width/menu.offsetWidth;
+    const width=Math.min(menu.clientWidth-16,Math.max(190,at.width/z));
+    const top=(at.top-bounds.top)/z,bottom=(at.bottom-bounds.top)/z;
+    const above=top>menu.clientHeight-bottom && menu.clientHeight-bottom<Math.min(260,labels.length*38);
+    box.style.width=width+"px";
+    box.style.left=clamp((at.left-bounds.left)/z,8,menu.clientWidth-width-8)+"px";
+    box.style.maxHeight=Math.min(300,(above?top:menu.clientHeight-bottom)-10)+"px";
+    box.style[above?"bottom":"top"]=(above?menu.clientHeight-top:bottom)+4+"px";
+    labels.forEach((text,i)=>{
+      const option=tool(text,()=>{s.selectedIndex=i;s.textContent=text;closePopup();change(i);});
+      option.setAttribute("role","option");option.setAttribute("aria-selected",i===s.selectedIndex);
+      box.append(option);
+    });
+    menu.append(box);popup={owner:s,box};s.setAttribute("aria-expanded",true);
+    send("popup");
+    const active=box.children[s.selectedIndex];
+    if(active)box.scrollTop=active.offsetTop-box.clientHeight/2;
+  },"Picker");
+  s.selectedIndex=selected;
+  s.setAttribute("aria-haspopup","listbox");s.setAttribute("aria-expanded",false);
+  return s;
+}
+let popup=null;
+function closePopup(){
+  if(!popup)return;
+  popup.owner.setAttribute("aria-expanded",false);popup.box.remove();popup=null;send("dismissPopup");
+}
+document.addEventListener("pointerdown",e=>{
+  if(popup&&!popup.box.contains(e.target)&&!popup.owner.contains(e.target))closePopup();
+},true);
+document.addEventListener("keydown",e=>{
+  if(!popup)return;
+  if(e.key==="Escape"){closePopup();e.preventDefault();e.stopImmediatePropagation();}
+  else if(e.key==="ArrowUp"||e.key==="ArrowDown"){
+    const i=[...popup.box.children].indexOf(document.activeElement);
+    popup.box.children[clamp((i<0?popup.owner.selectedIndex:i)+(e.key==="ArrowUp"?-1:1),0,popup.box.children.length-1)].focus();
+    e.preventDefault();
+  }
+},true);
+document.getElementById("rows").addEventListener("scroll",closePopup);
+function loadPrefs(key) {
+  try { return JSON.parse(localStorage.getItem(key)) || []; } catch { return []; }
+}
+const favorites = new Set(loadPrefs("favorites")), recent = loadPrefs("recent");
+function remember(key, star) {
+  if (star) { if (!favorites.delete(key)) favorites.add(key); }
+  else { const i = recent.indexOf(key); if (i !== -1) recent.splice(i, 1); recent.unshift(key); recent.length = Math.min(20, recent.length); }
+  try { localStorage.setItem("favorites", JSON.stringify([...favorites])); localStorage.setItem("recent", JSON.stringify(recent)); } catch {}
+}
+const states = new Map(), selected = new Set();
+let scope = "", anchor = -1, context = "", detail="", keyboard = false;
+let clickTimer = 0;
+function cancelClick() {
+  clearTimeout(clickTimer);
+  clickTimer = 0;
+}
+const defaults={scale:100,opacity:96,accent:"#ffca61",motion:0,blur:true,hints:true,remember:true,notify:0,corner:0,indicator:true};
+function read(key,fallback) {
+  try { return JSON.parse(localStorage.getItem("fd."+key)) ?? fallback; } catch { return fallback; }
+}
+function store(key,value) {
+  try { localStorage.setItem("fd."+key,JSON.stringify(value)); } catch { toast("Не удалось сохранить настройки"); }
+}
+let prefs={...defaults,...read("ui",{})}, layout="", rect={}, dx=0,dy=0,resizing=false;
+const clamp=(v,l,h)=>Math.max(l,Math.min(v,h));
+const pin=document.querySelector("#pin"),god=document.querySelector("#god");
+const panels=["timeline","tools","group","settings"];
+let displayScale=prefs.scale,scaleFrame=0,resetLayout=false,noticeEffect=null;
+let openedPanels=new Set(),openedModule=null;
+const openPanel=name=>send(`panel ${name} 1`);
+function panelButton(text,name,cls="",before=null){
+  const b=tool(text,()=>{before?.();openPanel(name);},cls);
+  b.dataset.opensPanel=name;
+  b.setAttribute("aria-pressed",openedPanels.has(name));
+  return b;
+}
+let scalePreviewFrame=0,pendingScale,scaleBroadcast=0,previewDrawingScale=null,previewEffect=null;
+function previewScale(value){
+  pendingScale=value;
+  if(scalePreviewFrame)return;
+  const apply=()=>{
+    scalePreviewFrame=0;
+    if(!screen||screen.closed||previewDrawingScale===pendingScale)return;
+    if(previewDrawingScale===null){
+      cancelAnimationFrame(scaleFrame);scaleFrame=0;titleEntrance?.cancel();
+      const native=zoom();
+      const margin=48*native;
+      send(`previewBounds ${Math.ceil(menu.offsetWidth*native*150/displayScale+margin)} ${Math.ceil(menu.offsetHeight*native*150/displayScale+margin)}`);
+      menu.style.transformOrigin="0 0";
+    }
+    const from=getComputedStyle(menu).transform;
+    const target=`scale(${pendingScale/displayScale})`;
+    previewEffect?.cancel();
+    menu.style.transform=target;
+    if(prefs.motion!==2&&!document.hidden)previewEffect=menu.animate([{transform:from},{transform:target}],{duration:85,easing:"linear"});
+    previewDrawingScale=pendingScale;
+  };
+  if(document.hidden)apply();else scalePreviewFrame=requestAnimationFrame(apply);
+}
+function finishScalePreview(value){
+  if(scalePreviewFrame)cancelAnimationFrame(scalePreviewFrame);
+  scalePreviewFrame=0;
+  if(previewDrawingScale===null)return false;
+  previewDrawingScale=null;previewEffect?.cancel();previewEffect=null;
+  menu.style.transform="";menu.style.transformOrigin="";
+  displayScale=value;
+  styleUI();if(screen&&!screen.closed){geometry(screen);lastSize="";fitNow();}
+  send("previewBoundsEnd");
+  return true;
+}
+function styleUI(){
+  document.body.style.zoom=zoom();
+  document.body.classList.toggle("NoMotion",prefs.motion===2);
+  menu.style.setProperty("--gold",prefs.accent);
+  menu.style.setProperty("--opacity",prefs.opacity/100);
+  menu.style.setProperty("--curve",prefs.motion===1?"cubic-bezier(.22,1.52,.46,1)":"cubic-bezier(.18,.75,.3,1)");
+}
+function updateUI(previous){
+  cancelAnimationFrame(scaleFrame);scaleFrame=0;
+  if(!screen||screen.closed){
+    displayScale=prefs.scale;
+    if(document.querySelector("#rows").dataset.kind){
+      if(prefs.motion===2)noticeEffect?.cancel();
+      styleUI();fit();
+    }
+    return;
+  }
+  if(prefs.motion===2)titleEntrance?.cancel();
+  if(previous.scale!==prefs.scale&&finishScalePreview(prefs.scale))return;
+  // Native blur is a separate Win32 window. Resize both layers once instead of
+  // queuing intermediate bounds that paint late when several panels are open.
+  if(prefs.scale!==displayScale && !prefs.blur && prefs.motion!==2 && !document.hidden){
+    const from=displayScale,start=performance.now();
+    const frame=now=>{
+      const progress=clamp((now-start)/160,0,1);
+      displayScale=prefs.scale+(from-prefs.scale)*(1-progress)**3;
+      styleUI();geometry(screen);fit();
+      scaleFrame=progress<1?requestAnimationFrame(frame):0;
+    };
+    scaleFrame=requestAnimationFrame(frame);
+  }else{
+    displayScale=prefs.scale;styleUI();
+    if(previous.blur!==prefs.blur||previous.scale!==prefs.scale){geometry(screen);fit();}
+  }
+  if(previous.hints!==prefs.hints)syncHints();
+}
+function saveUI(key,value){
+  const previous=prefs;
+  prefs={...prefs,[key]:value};store("ui",prefs);
+  if(key==="notify")send("notify "+value);
+  updateUI(previous);
+}
+function syncHints(){
+  for(const n of menu.querySelectorAll(prefs.hints?"[data-hint]":"[title]")){
+    if(prefs.hints){n.title=n.dataset.hint;delete n.dataset.hint;}
+    else {n.dataset.hint=n.title;n.removeAttribute("title");}
+  }
+}
+window.addEventListener("storage",e=>{
+  if(e.key==="fd.ui"){
+    const previous=prefs;
+    prefs={...defaults,...read("ui",{})};
+    updateUI(previous);
+  }else if(e.key==="fd.reset"){
+    layout="";resetLayout=true;
+    if(screen&&!screen.closed){geometry(screen);fit();}
+  }
+});
+let lastBlur;
+function geometry(m){
+  const key=!panel.hidden?"keys":m.panel || (m.view==="scene" && detail ? context?"context":"movement" :
+    m.view==="wall" && paletteOpen?"palette":m.view==="list"?m.title:m.view||m.module||m.title);
+  const changed=layout!==key;
+  layout=key;
+  if(changed) rect=prefs.remember?read("box."+key,{}):{};
+  const wide=key==="timeline";
+  const maxW=Math.max(270,(window.screen.availWidth-10)/zoom()),maxH=Math.max(180,(window.screen.availHeight-10)/zoom());
+  menu.style.width=clamp(rect.w || (wide?856:454),270,maxW)+"px";
+  menu.style.height=clamp(rect.h || (wide?434:622),180,maxH)+"px";
+  const pos=rect.pos || (m.panel ? ({timeline:[45,130],tools:[8,12],group:[30,30],settings:[5,9]})[m.panel] : [m.x??100,m.y??100]);
+  const msg=`layout ${encodeURIComponent(key)} ${pos[0]} ${pos[1]} ${+prefs.blur}${resetLayout?" reset":!rect.pos?" here":""}`;
+  if(changed||resetLayout||lastBlur!==prefs.blur){if(changed||resetLayout)lastSize="";send(msg);lastBlur=prefs.blur;}
+  resetLayout=false;
+  return changed;
+}
+function saveBox(){ if(prefs.remember)store("box."+layout,rect); }
+for(const dir of ["n","s","w","e","nw","ne","sw","se"]){
+  const edge=el("div","Edge"), corner=dir.length===2;
+  edge.dataset.dir=dir;
+  edge.style.cssText=`cursor:${dir}-resize;width:${corner?"20px":/[ew]/.test(dir)?"12px":"100%"};height:${corner?"20px":/[ns]/.test(dir)?"12px":"100%"};${dir.includes("e")?"right":"left"}:${/[ew]/.test(dir)?"-5px":"0"};${dir.includes("s")?"bottom":"top"}:${/[ns]/.test(dir)?"-5px":"0"}`;
+  menu.append(edge);
+  edge.onpointerdown=e=>{
+    if(e.button!==0)return;
+    titleEntrance?.cancel();edge.setPointerCapture(e.pointerId);
+    const w=menu.offsetWidth,h=menu.offsetHeight,z=zoom();
+    resizing=true; send("resize");
+    edge.onpointermove=v=>{
+      const x=(v.screenX-e.screenX)/z,y=(v.screenY-e.screenY)/z;
+      rect.w=w+(dir.includes("e")?x:dir.includes("w")?-x:0);
+      rect.h=h+(dir.includes("s")?y:dir.includes("n")?-y:0);
+      geometry(screen);rect.w=menu.offsetWidth;rect.h=menu.offsetHeight;
+      dx=dir.includes("w")?(w-rect.w)*z:0;dy=dir.includes("n")?(h-rect.h)*z:0;fit();
+    };
+    edge.onlostpointercapture=()=>{edge.onpointermove=null;resizing=false;dx=dy=0;saveBox();send("resized");};
+  };
+}
+function toast(text){
+  menu.querySelector(".Toast")?.remove();
+  const node=el("div","Toast",text);
+  node.style[prefs.corner%2?"left":"right"]="12px";node.style[prefs.corner>1?"bottom":"top"]="12px";
+  menu.append(node);setTimeout(()=>node.remove(),2800);
+}
+const label=(t,node)=>strip(el("strong","",t),node);
+function toggle(t,value,fn){
+  const b=tool(value?"Вкл ●":"○ Выкл",()=>fn(!value),value?"Active":"");
+  return label(t,b);
+}
+function range(min,max,value,change,step=1){
+  const r=el("input","Grow");r.type="range";Object.assign(r,{min,max,value,step});
+  r.onchange=()=>change(+r.value);return r;
+}
+let accentOpen=false;
+function settings(root){
+  if(accentOpen)return palette(root,null);
+  const st=state(screen);
+  const select=(title,key,opts)=>label(title,dropdown(opts,prefs[key],v=>{saveUI(key,v);if(key==="motion"){last="";redraw();}}));
+  const flag=(title,key)=>toggle(title,prefs[key],v=>{saveUI(key,v);redraw();});
+  root.append(strip(...["Интерфейс","Уведомления","Клавиши"].map((t,i)=>tool(t,()=>{
+    if(i===2){listKeys();return;}
+    st.notifications=i;redraw();
+  },+!!st.notifications===i?"Active Grow":"Grow"))));
+  if(st.notifications){
+    root.append(select("Показывать","notify",["В оверлее","В чате","Выкл"]),select("Положение","corner",["Сверху справа","Сверху слева","Снизу справа","Снизу слева"]),flag("Индикатор записи","indicator"),
+      el("h3","","Примеры"),el("p","Danger","🔴 Запись мувмента     00:12"),el("p","","✓ Мувмент «Вход» сохранён"),el("p","","! Бот не назначен"),
+      strip(tool("Показать пример в игре",()=>send("cmd fm_notice_example"))));return;
+  }
+  for(const [key,t,min,max] of [["scale","Масштаб",60,150],["opacity","Непрозрачность",40,100]]){
+    const n=el("b","",prefs[key]+"%"),r=range(min,max,prefs[key],v=>saveUI(key,v));
+    r.oninput=()=>{
+      n.textContent=r.value+"%";
+      if(key!=="scale"){saveUI(key,+r.value);return;}
+      if(!scaleBroadcast)scaleBroadcast=requestAnimationFrame(()=>{
+        scaleBroadcast=0;if(r.isConnected)send("previewScale "+r.value);
+      });
+    };
+    if(key==="scale")r.onchange=()=>{
+      if(scaleBroadcast)cancelAnimationFrame(scaleBroadcast);
+      scaleBroadcast=0;
+      cancelAnimationFrame(scaleFrame);scaleFrame=0;
+      displayScale=prefs.scale=+r.value;
+      send("commitScale "+prefs.scale);
+      store("ui",prefs);styleUI();geometry(screen);fit();
+    };
+    root.append(label(t,n),strip(r));
+  }
+  const colors=label("Акцентный цвет",el("span"));
+  for(const c of ["#ffca61","#78c7ff","#64e3c2","#bda0ff","#ff8d8b"]){
+    const b=tool(c===prefs.accent?"✓":"",()=>{saveUI("accent",c);redraw();},"SwatchColor",c);
+    b.style.background=c;b.style.color="#141920";colors.append(b);
+  }
+  const custom=tool("RGB",()=>{accentOpen=true;redraw();},"Tiny","Палитра акцента");
+  custom.dataset.accent="true";custom.style.borderColor=prefs.accent;colors.append(custom);
+  root.append(colors,select("Анимация","motion",["Плавная","С отскоком","Без анимаций"]),flag("Размытие фона","blur"),flag("Подсказки","hints"),flag("Запоминать окна","remember"),
+    strip(tool("Сбросить положение окон",()=>{
+      Object.keys(localStorage).filter(k=>k.startsWith("fd.box.")).forEach(k=>localStorage.removeItem(k));
+      store("reset",Date.now());layout="";resetLayout=true;redraw();
+    })));
+}
+function stateKey(m) { return [m.panel,m.module,m.view,m.title,m.folder].join("|"); }
+function state(m) {
+  const key = stateKey(m);
+  if (!states.has(key)) states.set(key, { query:"", mode:0, top:0 });
+  return states.get(key);
+}
+function redraw() { render(screen); }
+function searchBox(m, target, records, deck = false) {
+  const st = state(m), search = el("input", "Search");
+  search.placeholder = "Поиск"; search.value = st.query; search.dataset.fdInput="search";
+  const modes = dropdown(["Все","★ Избранное","Недавние"], st.mode, i => { st.mode = i; paint(); });
+  const list = el("div", deck ? "Deck" : "");
+  const tools = strip(search, modes); tools.classList.add("Sticky");
+  function paint() {
+    const q = search.value.toLowerCase().trim();
+    st.query = search.value;
+    const shown = records.filter(r => r.label.toLowerCase().includes(q) &&
+      (!st.mode || (st.mode === 1 ? favorites.has(r.key) : recent.includes(r.key))));
+    if (st.mode === 2) shown.sort((a,b) => recent.indexOf(a.key) - recent.indexOf(b.key));
+    list.replaceChildren();
+    for (const r of shown) {
+      const node = r.make();
+      const isFavorite = favorites.has(r.key);
+      const toggleFavorite = () => { remember(r.key, true); paint(); };
+      const extra = r.remove
+        ? tool("×", r.remove, "Tiny Danger", r.removeLabel || "Удалить…")
+        : r.actions === false ? null : tool(isFavorite ? "★" : "☆", toggleFavorite, "Tiny", "Избранное");
+      node.addEventListener("click", () => remember(r.key, false), true);
+      const actions = extra ? [node, extra] : [node];
+      if (deck) { const cell = el("div","Tile"); cell.append(...actions); list.append(cell); }
+      else { node.style.flex = "1"; node.style.minWidth = "0"; list.append(strip(...actions)); }
+    }
+    if (!shown.length) list.append(el("div","Hint","Нет результатов"));
+    fit();
+  }
+  search.oninput = paint;
+  target.append(tools,list); paint();
+}
+const lazyPictures=new IntersectionObserver(entries=>{
+  for(const entry of entries) if(entry.isIntersecting){
+    const img=entry.target;lazyPictures.unobserve(img);
+    img.src=`https://fm.portraits/${img.dataset.name}.png`;
+  }
+});
+function picture(name,fallback){
+  const img=el("img","Picture");img.alt="";
+  img.dataset.name=name.toLowerCase().replace(/[^a-z0-9_-]/g,"");
+  img.onerror=()=>{
+    if(img.dataset.retry){
+      if(fallback)img.replaceWith(picture(fallback));else img.hidden=true;
+    }else{img.dataset.retry="1";send("thumbnail "+img.dataset.name);}
+  };
+  lazyPictures.observe(img);return img;
+}
+function movement(root,x,i){
+  const back=()=>{detail=context="";redraw();};
+  if(context){
+    const key = `scene:${screen.folder}:${x.name}`;
+    root.append(strip(tool(favorites.has(key) ? "★ Убрать из избранного" : "☆ Добавить в избранное", () => { remember(key, true); redraw(); }, "Grow")));
+    for(const [text,op,v] of [["Переименовать · F2","rename"],["Дублировать · Ctrl+D","duplicate"],["Копировать скины · Ctrl+C","copy"],["Вставить скины · Ctrl+V","paste"],["Удалить мувмент…","delete"]])
+      root.append(strip(tool(text,()=>ui(op,i,v),op==="delete"?"Danger":"Grow")));
+    root.append(strip(tool("← Сцена",back)));return;
+  }
+  root.append(strip(el("strong","Hero",x.name),tool("⋯",()=>{context=x.name;redraw();}),el("span","Hint",(x.duration/64).toFixed(1)+" с")),
+    strip(tool("Перезаписать",()=>ui("rec",i))),
+    strip(el("strong","","Бот"),...["Нет","T","CT"].map((t,j)=>tool(t,()=>ui(j?"team":"remove",i,j-1),x.team===j-1?"Active":""))),
+    strip(tool("Имя бота…",()=>ui("botname",i),"Grow"),tool("Имя мувмента",()=>ui("botnameclear",i),"","Сбросить имя бота на имя мувмента")),
+    strip(tool("Модель · "+x.model+"  ›",()=>ui("model",i),"Grow"),tool("Скины ›",()=>ui("skins",i))),
+    strip(el("strong","","Сдвиг"),tool("−",()=>ui("shift",i,-6)),tool((x.offset/64).toFixed(2)+" с",()=>ui("offset",i,0),"","Сбросить"),tool("+",()=>ui("shift",i,6))),
+    toggle("Смерть в конце",x.die,v=>ui("die",i,+v)),strip(el("strong","Grow","Положение пути"),tool("Сюда",()=>ui("here",i),"","Переместить путь к игроку"),tool("Исходное",()=>ui("reset",i),"","Сбросить путь к исходному")),strip(tool("← Сцена",back)));
+}
+function timelinePanel(m,root,play){
+  const st=state(m),data=m.scene;
+  st.snap??=1;st.zoom??=1;st.current??=0;
+  const step=[0,.1,.25,.5,1][st.snap];
+  const lead=m.playbackLead||0;
+  const shownOffset=x=>x.team>=0?x.offset-lead:x.offset;
+  const lo=Math.min(-32,...data.map(shownOffset)),hi=Math.max(320,...data.map(x=>shownOffset(x)+x.duration))+32;
+  const tracks=el("div");tracks.style.overflowX="auto";
+  const inner=el("div");inner.style.width=st.zoom*100+"%";tracks.append(inner);
+  const ruler=el("div","Strip Hint");ruler.style.cssText="margin-left:148px;justify-content:space-between";
+  for(let i=0;i<=8;i++)ruler.append(el("span","",((lo+(hi-lo)*i/8)/64).toFixed(1)+" с"));
+  inner.append(ruler);
+  if(lead>0)root.append(el("small","Hint","Пуск с первого бота · сохранённые смещения не меняются"));
+  root.append(strip(play,dropdown(["Без шага","Шаг 0,1 с","0,25 с","0,5 с","1 с"],st.snap,i=>{st.snap=i;redraw();}),
+    tool("−",()=>{st.zoom=Math.max(1,st.zoom-.5);redraw();}),el("span","",st.zoom*100+"%"),tool("+",()=>{st.zoom=Math.min(8,st.zoom+.5);redraw();})),tracks);
+  const time=el("input");time.dataset.fdInput="offset";time.type="text";time.inputMode="decimal";time.autocomplete="off";time.style.width="95px";
+  st.current=Math.min(st.current,Math.max(0,data.length-1));
+  const current=el("strong");
+  let baseline=data[st.current]?.offset||0,scheduled=null;
+  const cancelPending=()=>{if(st.offsetTimer!=null){clearTimeout(st.offsetTimer);st.offsetTimer=null;}};
+  const show=ticks=>{time.value=+(ticks/64).toFixed(3);};
+  function choose(i){cancelPending();scheduled=null;st.current=i;current.textContent=data[i]?.name||"—";baseline=data[i]?.offset||0;show(baseline);}
+  choose(st.current);
+  const readTicks=()=>{
+    const raw=time.value.trim().replace(",", ".");
+    if(!raw)return null;
+    if(!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(raw))return null;
+    const sec=Number(raw);
+    return Number.isFinite(sec)?clamp(Math.round(sec*64),-38400,38400):null;
+  };
+  const emit=ticks=>{baseline=ticks;ui("offset",st.current,ticks);};
+  function commit(){
+    const ticks=readTicks();
+    if(!time.isConnected||!data[st.current])return;
+    cancelPending();scheduled=null;show(ticks??baseline);
+    if(ticks!=null&&ticks!==baseline)emit(ticks);
+  }
+  function schedule(ticks){
+    cancelPending();
+    const rev=screen.revision,track=st.current;
+    scheduled=ticks;
+    st.offsetTimer=setTimeout(()=>{
+      st.offsetTimer=null;
+      if(scheduled!==ticks)return;
+      if(!screen||screen.revision!==rev||screen.panel!=="timeline"||st.current!==track)return;
+      scheduled=null;if(ticks!==baseline&&time.isConnected)emit(ticks);
+    },140);
+  }
+  const tickStep=()=>step?step*64:1;
+  let remainder=0;
+  time.oninput=()=>{cancelPending();scheduled=null;remainder=0;};
+  function stepBy(delta){
+    const cur=readTicks()??baseline;
+    const raw=clamp(cur+delta+(scheduled===null?0:remainder),-38400,38400);
+    const next=Math.round(raw);
+    remainder=raw-next;
+    if(next===cur)return;
+    show(next);
+    schedule(next);
+  }
+  time.onkeydown=e=>{
+    if(e.key==="Enter"){e.preventDefault();commit();}
+    else if(e.key==="Escape"){e.preventDefault();cancelPending();scheduled=null;show(baseline);}
+    else if(e.key==="ArrowUp"){e.preventDefault();stepBy(tickStep());}
+    else if(e.key==="ArrowDown"){e.preventDefault();stepBy(-tickStep());}
+  };
+  time.onblur=commit;
+  const running=data.find(x=>x.cursor!=null);
+  const follow=tick=>{
+    for(const needle of inner.querySelectorAll(".Needle")){
+      needle.hidden=tick<0;
+      needle.style.left=pctCursor(tick);
+    }
+  };
+  const pctCursor=tick=>`${(tick-lo)*100/(hi-lo)}%`;
+  st.follow=follow;
+  data.forEach((x,i)=>{
+    const rail=el("div","Rail"), block=el("i",["T","Blue"][x.team]||"Gray","⁞  "+(x.duration/64).toFixed(1)+" с");
+    const pct=v=>`${(v-lo)*100/(hi-lo)}%`;
+    rail.style.setProperty("--zero",pct(0));rail.style.height="40px";
+    block.style.left=pct(shownOffset(x));block.style.width=`${Math.max(1,x.duration*100/(hi-lo))}%`;
+    block.onpointerdown=e=>{
+      if(e.button)return;choose(i);block.setPointerCapture(e.pointerId);
+      const factor=(hi-lo)/rail.getBoundingClientRect().width;
+      let ticks=x.offset;
+      block.onpointermove=v=>{
+        const raw=x.offset+(v.clientX-e.clientX)*factor;
+        ticks=clamp(Math.round(step&&!v.altKey?Math.round(raw/(step*64))*step*64:raw),-38400,38400);
+        block.style.left=pct(ticks-(x.team>=0?lead:0));time.value=(ticks/64).toFixed(3);
+      };
+      block.onpointerup=()=>{block.onpointermove=null;if(ticks!==x.offset){if(st.current===i){cancelPending();scheduled=null;baseline=ticks;}ui("offset",i,ticks);}};
+      block.onpointercancel=redraw;
+    };
+    rail.append(block);
+    const cursor=el("b","Needle");rail.append(cursor);
+    cursor.style.transition="left .125s linear";
+    const name=tool((["T","CT"][x.team]||"—")+"   "+x.name,()=>choose(i));name.style.width="136px";
+    inner.append(strip(name,rail));
+  });
+  follow(running?.cursor??-1);
+  tracks.scrollLeft=st.scroll||0;tracks.onscroll=()=>st.scroll=tracks.scrollLeft;
+  const up=tool("▲",()=>stepBy(tickStep()),"","Увеличить на шаг"),down=tool("▼",()=>stepBy(-tickStep()),"","Уменьшить на шаг");
+  time.disabled=up.disabled=down.disabled=!data.length;
+  for(const b of [up,down])b.onmousedown=e=>e.preventDefault();
+  const steps=el("div","Steps");steps.append(up,down);
+  const controls=bar(current,el("span","Hint","Сдвиг, с"),time,steps,tool("Сбросить",()=>ui("offset",st.current,0)),tool("↶ Отмена",()=>ui("undo")));
+  controls.classList.add("Offset");root.append(controls);
+}
+function cancelGroupDelete(){
+  if(screen?.panel!=="group"||!state(screen).deleteRequest)return false;
+  delete state(screen).deleteRequest;redraw();return true;
+}
+function groupPanel(m,root){
+  const st=state(m),data=m.scene;
+  if(st.deleteRequest?.revision!==m.revision)delete st.deleteRequest;
+  if(st.deleteRequest){
+    const req=st.deleteRequest, dialog=el("div","Section");
+    dialog.setAttribute("role","alertdialog");
+    dialog.setAttribute("aria-label","Подтверждение удаления");
+    dialog.append(el("strong","","Удалить выбранные мувменты? ("+req.ids.length+")"),
+      strip(tool("Отмена",cancelGroupDelete),tool("Удалить",()=>{
+        if(screen?.revision!==req.revision||state(screen).deleteRequest!==req)return;
+        delete st.deleteRequest;ui("groupdelete",req.ids);redraw();
+      },"Danger")));
+    root.append(dialog);return;
+  }
+  const ids=()=>data.flatMap((x,i)=>selected.has(x.name)?[i]:[]);
+  const all=!!data.length&&ids().length===data.length;
+  const selectAll=tool(all?"Снять выделение":"Выбрать все",()=>{
+    if(all)selected.clear();else data.forEach(x=>selected.add(x.name));
+    redraw();
+  });
+  selectAll.disabled=!data.length;selectAll.setAttribute("aria-pressed",all);
+  root.append(strip(el("strong","",`Выбрано: ${ids().length} из ${data.length}`),selectAll));
+  const search=el("input","Search");search.dataset.fdInput="groupSearch";
+  search.placeholder="Поиск";search.value=st.query||"";
+  const keys=tool("Сочетания клавиш",()=>{keyboard=!keyboard;send(keyboard?"focus":"release");redraw();},keyboard?"Active":"");
+  keys.setAttribute("aria-pressed",keyboard);
+  root.append(bar(search,keys));
+  if(keyboard)root.append(el("div","Hint","Ctrl+A всё · Ctrl+D копия · Ctrl+C/V вид · Ctrl+Z отмена · Ctrl+F поиск · F2 имя"));
+  const rows=el("div","");
+  function paint(){
+    const q=search.value.toLowerCase().trim();
+    st.query=search.value;
+    rows.replaceChildren();
+    data.forEach(x=>{
+      if(q&&!x.name.toLowerCase().includes(q))return;
+      rows.append(strip(tool((selected.has(x.name)?"✓   ":"○   ")+x.name,()=>{
+        if(!selected.delete(x.name))selected.add(x.name);redraw();
+      },selected.has(x.name)?"Active Grow":"Grow"),el("span","Hint",["T","CT"][x.team]||"—")));
+    });
+    fit();
+  }
+  search.oninput=paint;
+  root.append(rows);
+  paint();
+  const choice=(t,key,opts)=>label(t,dropdown(["Не менять",...opts],st[key]||0,i=>st[key]=i));
+  const shift=el("input");shift.type="number";shift.step=".1";shift.min=-600;shift.max=600;shift.value=st.shift||0;shift.style.width="110px";
+  shift.oninput=()=>st.shift=+shift.value;
+  shift.title="Сдвиг в секундах";
+  const stepShift=d=>{shift.value=clamp(Math.round(((+shift.value||0)+d)*10)/10,-600,600);shift.oninput();};
+  const apply=tool("Применить к выбранным",()=>{
+    const ticks=clamp(Math.round((st.shift||0)*64),-38400,38400);
+    ui("group",ids(),(ticks+38400)*24+(st.team||0)*6+(st.death||0)*2+(st.paste||0));
+  },"Active");apply.disabled=!ids().length;
+  const del=tool("Удалить выбранные…",()=>{
+    const chosen=ids();if(!chosen.length)return;
+    st.deleteRequest={revision:m.revision,ids:chosen};redraw();
+  });del.disabled=!ids().length;
+  const footer=el("div","ActionFooter");
+  footer.append(strip(apply,del),strip(tool("↶ Отмена правки",()=>ui("undo"))));
+  root.append(choice("Команда","team",["T","CT","Снять ботов"]),
+    label("Сдвинуть на, с",strip(tool("−",()=>stepShift(-.5),"Tiny","Минус 0,5 с"),shift,tool("+",()=>stepShift(.5),"Tiny","Плюс 0,5 с"))),
+    choice("Смерть в конце","death",["Нет","Да"]),choice("Скины","paste",["Вставить"]),footer);
+}
+function scenePanel(m, root) {
+  const data = m.scene, rows = m.rows;
+  if (scope !== m.folder) { scope = m.folder; selected.clear(); anchor = -1; context = ""; }
+  for (const name of selected) if (!data.some(x => x.name === name)) selected.delete(name);
+  if(m.panel==="settings")return settings(root);
+  if(m.panel==="group")return groupPanel(m,root);
+  const play=strip(bound(rows[3].sel?"■ Стоп":"▶ Пуск",()=>ui("row",3,rows[3].sel?0:m.loop?2:1),rows[3].bind,"Grow"),tool(m.loop?"Loop":"Once",()=>ui("loop"),"Tiny"));
+  if(m.panel==="timeline")return timelinePanel(m,root,play);
+  if(detail && !m.panel) {
+    const i=data.findIndex(x=>x.name===detail);
+    if(i>=0)return movement(root,data[i],i);
+    detail=context="";
+  }
+  if(m.panel==="tools"){
+  const switches=strip(...["Wallhack","Пути","Progress"].map((t,i)=>{
+    const cmd=["fw_wallhack","fw_paths","fw_progress"][i];
+    const b=bound(t,()=>send("cmd "+cmd),i?cmd:"fd_wallhack",i?"":"Grow");
+    b.dataset.switch=i;b.setAttribute("aria-pressed",switchBits[i]==="1");return b;
+  }));
+  root.append(switches,
+    toggle("Столкновения",!!rows[4].sel,v=>ui("row",4,+v)));
+  for (let i=7;i<rows.length-1;i++) {
+    const r = rows[i];
+    const text=({"Configs":"Конфиги","Skins":"Скины","Demos":"Журнал демок","Paths":"Пути"})[r.t.replace(" ›","")]||r.t.replace(" ›","");
+    const b=bound(text+"    ›",()=>{
+      if(r.bind&&openedModule===r.bind){store("pin."+r.bind,false);send("cmd fm_click module close");}
+      else ui("row",i);
+    },r.bind,"Grow");
+    if(r.bind){b.dataset.opensModule=r.bind;b.setAttribute("aria-pressed",openedModule===r.bind);}
+    root.append(strip(b));
+  }
+  root.append(strip(panelButton("Настройки","settings")));return;
+  }
+  const folders = dropdown(rows[0].opts,0,i => ui("row",0,i));
+  const record = rows[1], active = record.val === "REC";
+  const keyOf = r => actions.find(a=>a.id===r.bind)?.key?.toUpperCase() || "";
+  const primary = bound(active ? record.t : "● Запись  "+keyOf(record), () => active ? ui("row",1) : ui("record"),record.bind,"Grow Active");
+  folders.classList.add("Hero");
+  const recBar = strip(primary,play);
+  if (!active) recBar.append(tool("…", () => ui("row",1),"Tiny","Записать с именем"));
+  root.append(strip(folders, bound("Папки", () => ui("folders"),rows[0].bind),tool("+",()=>ui("new"),"","Новая папка")),recBar);
+  const ids = () => data.flatMap((x,i) => selected.has(x.name) ? [i] : []);
+  function mark(i, range, toggle) {
+    if (range && anchor>=0) {
+      for (let j=Math.min(anchor,i);j<=Math.max(anchor,i);j++) if (data[j]) selected.add(data[j].name);
+    } else {
+      if (!toggle) selected.clear();
+      if (!selected.delete(data[i].name)) selected.add(data[i].name);
+      anchor = i;
+    }
+    redraw();
+  }
+  const auto=rows.at(-1);
+  root.append(strip(dropdown(auto.opts.map(t=>"Автобот: "+t),auto.sel,i=>ui("row",rows.length-1,i)),
+    tool("⚙",()=>send("cmd fm_open recording"),"Tiny","Запись и автоботы")),
+    bar(panelButton("Таймлайн","timeline","Tiny"),
+    panelButton("Правка","group","Tiny",()=>store("selection",Array.from(selected)))));
+  if (selected.size) {
+    const group = bar(tool(`${selected.size} ×`,()=>{ selected.clear(); redraw(); }));
+    for (const [label,op,v] of [["T","team",0],["CT","team",1],["−0.5","shift",-32],["+0.5","shift",32],["Смерть","die",1],["Снять смерть","die",0],["Вставить","paste"],["Снять ботов","remove"]])
+      group.append(tool(label,()=>ui(op,ids(),v),"Tiny"));
+    root.append(group);
+  }
+  function track(x,i) {
+    const wrap = el("div",""), line = el("div","Track"+(selected.has(x.name)?" Marked":""));
+    const check = el("input",""); check.type="checkbox"; check.checked=selected.has(x.name);
+    check.onclick = e => mark(i,e.shiftKey,true);
+    const name = tool(x.name,e=>{
+      cancelClick();
+      if(e.ctrlKey||e.shiftKey) {
+        mark(i,e.shiftKey,true);
+      } else if(e.detail===2) {
+        ui("rename",i);
+      } else if(e.detail===0) {
+        detail=x.name;
+        redraw();
+      } else {
+        clickTimer=setTimeout(()=>{
+          clickTimer=0;
+          if(screen!==m||screen.closed||screen.view!=="scene"||screen.panel||detail||data[i]!==x)return;
+          detail=x.name;
+          redraw();
+        },500);
+      }
+    },"Grow");
+    const more = () => { cancelClick(); context=detail=x.name; redraw(); };
+    line.oncontextmenu = e=>{e.preventDefault();more();};
+    const team=["T","CT"][x.team]||"—";
+    line.append(check,tool(team,()=>ui("team",i,x.team===0?1:0),team,"Сменить команду"),name);
+    for(const item of (x.equipment||[]).slice(0,3))line.append(picture(item));
+    line.append(el("span","Hint",(x.duration/64).toFixed(1)+" с"),tool("⋯",more));wrap.append(line);
+    return wrap;
+  }
+  searchBox(m,root,data.map((x,i)=>({label:x.name+" "+x.model,key:`scene:${m.folder}:${x.name}`,make:()=>track(x,i),
+    remove:()=>{cancelClick();ui("delete",i);},removeLabel:"Удалить мувмент…"})));
+  const quick=strip(bound((active ? "Отмена " : "Демка ")+keyOf(rows[6]), () => ui("row",6),rows[6].bind,active?"Danger":"Grow"),panelButton("Инструменты","tools"),panelButton("⚙","settings"));
+  quick.classList.add("Rule","ActionFooter");
+  root.append(quick);
+}
+let paletteOpen=false, sideColor=0, paths=false,switchBits="000",sampleTarget=null;
+function palette(root,r){
+  const colors=!r?[prefs.accent.slice(1)]:r.val?.match(/^[0-9A-F]{6}\/[0-9A-F]{6}$/i)?r.val.split("/"):["FF9F49","66BAFF"];
+  const index=r?sideColor:0,key=r?"colors":"accents",recent=read(key,[]);
+  let h=0,s=0,v=0;
+  const field=el("div","Spectrum"),dot=el("i"),hex=el("input"),hue=range(0,359,0,commit);
+  hue.className="Hue";field.append(dot);
+  const rgb=["R","G","B"].map(t=>{
+    const n=el("input");n.type="number";n.min=0;n.max=255;n.title=t;
+    n.onchange=()=>{set(rgb.map(i=>clamp(Math.round(+i.value),0,255)));commit();};return n;
+  });
+  const tabs=strip(...colors.map((c,i)=>tool((i?"CT":"T")+"   #"+c,()=>{if(r){sideColor=i;redraw();}},i===index?"Grow Active":"Grow")));
+  function draw(){
+    const f=n=>{const k=(n+h/60)%6;return Math.round(255*v*(1-s*Math.max(0,Math.min(k,4-k,1))));};
+    const a=[f(5),f(3),f(1)];a.forEach((v,i)=>rgb[i].value=v);
+    const code=a.map(n=>n.toString(16).padStart(2,"0")).join("").toUpperCase();
+    colors[index]=code;hex.value="#"+code;hue.value=h;
+    tabs.children[index].textContent=(!r?"Акцент":index?"CT":"T")+"   #"+code;
+    hex.style.borderColor="#"+code;
+    field.style.background=`linear-gradient(transparent,black),linear-gradient(90deg,white,hsl(${h} 100% 50%))`;
+    dot.style.left=s*100+"%";dot.style.top=(1-v)*100+"%";
+  }
+  function set([a,b,c]){
+    const max=Math.max(a,b,c),d=max-Math.min(a,b,c);
+    v=max/255;s=max?d/max:0;
+    if(d)h=(360+60*(max===a?(b-c)/d:max===b?2+(c-a)/d:4+(a-b)/d))%360;
+    draw();
+  }
+  function commit(){
+    const code=colors[index];
+    store(key,[code,...recent.filter(c=>c!==code)].slice(0,8));
+    if(!r){saveUI("accent","#"+code);redraw();return;}
+    r.val=colors.join("/");r.sel=-1;
+    send("cmd fw_rgb "+colors.map(c=>parseInt(c,16)).join(" "));redraw();
+  }
+  function parse(c){
+    if(!/^#?[0-9a-f]{6}$/i.test(c)){draw();return false;}
+    set(c.match(/[a-f0-9]{2}/ig).map(t=>parseInt(t,16)));return true;
+  }
+  parse(colors[index]);hex.onchange=()=>{if(parse(hex.value))commit();};
+  hue.oninput=()=>{h=+hue.value;draw();};
+  field.onpointerdown=e=>{
+    const b=field.getBoundingClientRect();field.setPointerCapture(e.pointerId);
+    field.onpointermove=p=>{s=clamp((p.clientX-b.left)/b.width,0,1);v=1-clamp((p.clientY-b.top)/b.height,0,1);draw();};
+    field.onpointermove(e);field.onpointerup=()=>{field.onpointermove=null;commit();};
+    field.onpointercancel=redraw;
+  };
+  const eye=tool("Пипетка",async()=>{
+    if(host && host===window.chrome?.webview){
+      sampleTarget=code=>{if(eye.isConnected&&code&&parse(code))commit();};
+      send("eyedropper");return;
+    }
+    try {const c=await new EyeDropper().open();if(parse(c.sRGBHex))commit();}
+    catch(e){if(e.name!=="AbortError")toast("Пипетка недоступна в этой версии WebView2");}
+  });
+  const swatches=bar(...recent.map(c=>{const b=tool("",()=>{if(parse(c))commit();},"SwatchColor","#"+c);b.style.background="#"+c;return b;}));
+  root.append(tabs,field,hue,strip(hex,eye),strip(...rgb.flatMap((n,i)=>["RGB"[i],n])),
+    label("Недавние",tool("Сбросить",()=>{store(key,[]);redraw();},"Tiny")),swatches,strip(tool(r?"← Wallhack":"← Интерфейс",()=>{paletteOpen=accentOpen=false;redraw();})));
+}
+function desktopPanel(m,root) {
+  const rows=m.rows, item=i=>row(rows[i],i+1,rows);
+  if(m.view==="scene") { scenePanel(m,root); return; }
+  if(m.view==="wall"){
+    if(paletteOpen)return palette(root,rows[3]);
+    root.append(strip(...["Wallhack","Пути"].map((t,i)=>tool(t,()=>{paths=!!i;redraw();},+paths===i?"Active Grow":"Grow"))));
+    const names=["Подсвечивать ботов","Кого","Дальность","Цвета","Показывать на радаре","Включать при записи","Показывать пути","Цвет","Толщина","Стиль","Progress","Длина"];
+    rows.forEach((r,i)=>{
+      if((i>=6)!==paths)return;
+      if(i===3){
+        root.append(label("Цвета T / CT",tool("Палитра  ›",()=>{paletteOpen=true;redraw();})));
+        const node=item(i);node.querySelector(".Item").remove();root.append(node);
+      }else if(r.kind==="Choice"){
+        const ru={Enemies:"Противники",Team:"Союзники",All:"Все",Any:"Без ограничений","By team":"По команде","Each bot":"Для каждого бота",Thin:"Тонкая",Mid:"Средняя",Thick:"Толстая",Line:"Линия",Dashed:"Пунктир",Smooth:"Сглаженный",Short:"Короткая",Long:"Длинная"};
+        root.append(label(names[i],dropdown(r.opts.map(t=>ru[t]||t),r.sel,j=>ui("row",i,j))));
+      }
+      else root.append(row({...r,t:names[i],sub:false},i+1,rows));
+    });return;
+  }
+  if(m.view==="take"){
+    root.append(el("h2","",m.title),item(1),item(3),strip(tool("Preview",()=>ui("row",4),rows[4].on?"Active Grow":"Grow"),tool("Watch",()=>ui("row",2),"Active Grow")),item(0),item(5),item(6),item(7));return;
+  }
+  const records=[];
+  if(m.view.startsWith("models")){
+    const st=state(m); st.side ??= +(m.view==="modelsCT");
+    const side=st.side;
+    root.append(bar(...rows.map((r,i)=>tool(r.t,()=>{st.side=i;redraw();},i===side?"Active":"")),
+      tool("Случайная",()=>ui("row",side,Math.floor(Math.random()*rows[side].cards.length)))));
+    const factionOf=c=>(c.s||"").split(" · ",1)[0];
+    const factions=["Все фракции",...new Set(rows[side].cards.map(factionOf))];
+    root.append(dropdown(factions,Math.max(0,factions.indexOf(st.faction)),i=>{st.faction=i?factions[i]:null;redraw();}));
+    rows[side].cards.forEach((c,j)=>{if(st.faction&&factions.includes(st.faction)&&st.faction!==factionOf(c))return;records.push({label:c.t+" "+factionOf(c),key:"model:"+c.p,make:()=>{
+      const b=tool("",()=>ui("row",side,j),rows[side].sel===j?"Active":"",c.t);
+      const pic=el("div","Portrait");pic.style.backgroundImage=`url("https://fm.portraits/${c.p}.png?2")`;
+      b.append(pic,el("div","CardName",c.t));
+      const uses=(c.s||"").match(/ · (\d+) ботов$/);
+      if(uses)b.append(el("small","Hint","В сцене: "+uses[1]));
+      return b;
+    }});});
+    searchBox(m,root,records,true);return;
+  }
+  if(m.view==="demos"){
+    root.append(strip(...[0,1].map(i=>dropdown(rows[i].opts,rows[i].sel,j=>ui("row",i,j)))));
+    for(let start=2;start<rows.length;){
+      const i=start, r=rows[i], removable=rows[i+5]?.t==="Delete demo…";
+      const key="demo:"+rows[0].opts[0]+r.t.replace(/★/g,"");
+      start+=removable?6:5;
+      records.push({label:r.t,key,remove:removable?()=>ui("row",i+5):null,removeLabel:"Удалить демку…",make:()=>{
+        const box=el("div","");box.append(item(i),bar(item(i+1),...["Preview","Watch","Папка"].map((t,j)=>{
+          const b=tool(t,()=>ui("row",i+j+2),rows[i+j+2].on?"Active":"");b.disabled=r.faded&&j>0;return b;
+        })));
+        if(removable) box.append(strip(tool(favorites.has(key)?"★ Убрать из избранного":"☆ В избранное",()=>{remember(key,true);redraw();},"Tiny")));
+        return box;
+      }});
+    }
+  } else {
+    let start=0;
+    if(m.view==="skins"){
+      const st=state(m),items=rows[1],current=items.pictures?.[items.sel];
+      root.append(strip(dropdown(rows[0].opts,rows[0].sel,j=>{st.catalog=false;ui("row",0,j);})));
+      if(st.catalog)root.append(label("Скины предмета",dropdown(items.opts,items.sel,j=>{st.query="";ui("row",1,j);})));
+      start=2;
+      if(rows[start]?.t==="Skin folder"){
+        const folder=rows[start++];
+        root.prepend(label("Папка",dropdown(folder.opts,folder.sel,j=>ui("row",2,j))));
+      }
+      const overview=bar(),look=rows[0].look;
+      while(start<rows.length && rows[start].t!=="Standard"){
+        const i=start++,r=rows[i];
+        if(r.t==="Replace weapon"){
+          if(st.catalog&&r.opts?.length)root.append(label("Заменить оружие",dropdown(r.opts,r.sel,j=>{st.query="";ui("row",i,j);})));
+        }else if(r.t==="Skin wear"){
+          if(st.catalog)root.append(label("Износ",el("span","Hint",r.val)),strip(range(0,r.opts.length-1,r.sel,j=>ui("row",i,j))));
+        }
+        else if(r.t.startsWith("StatTrak")){if(st.catalog)root.append(item(i));}
+        else if(r.t==="Agent ›"&&look){
+          const b=tool("Модель · "+look.model+"   ›",()=>ui("row",i),"FaceRow Grow");
+          const img=el("img","Picture");img.src=`https://fm.portraits/${look.portrait}.png?2`;b.prepend(img);
+          if(!st.catalog)root.append(strip(b));
+        }
+        else if(r.kind==="Choice")overview.append(toggle("Копировать новым ботам",!!r.sel,v=>ui("row",i,+v)));
+        else overview.append(tool(({"Copy look":"Копировать скины","Paste look":"Вставить скины","Agent ›":"Модель ›","Reset all":"Сбросить всё"})[r.t]||r.t,()=>ui("row",i),r.accent?"Danger Tiny":"Tiny"));
+      }
+      if(!st.catalog){
+        const outfit=look?.outfit||items.opts.flatMap((t,i)=>i===items.sel||t.startsWith("●")?[{index:i,name:t}]:[]);
+        for(const {index:i,name,skin,image} of outfit){
+          const b=i<0 ? el("div","Grow FaceRow",name+(skin&&skin!=="Standard"?" · "+skin:""))
+            : tool(name+(skin?" · "+skin:"")+"  ›",()=>{st.catalog=true;st.query="";if(i===items.sel)redraw();else ui("row",1,i);},"Grow FaceRow");
+          const pic=image||(i===items.sel?rows.slice(start).find(r=>r.on)?.picture:null);
+          if(pic||items.pictures?.[i])b.prepend(picture(pic||items.pictures[i],pic?items.pictures?.[i]:null));
+          root.append(strip(b));
+        }
+        root.append(strip(tool("Все скины  ›",()=>{st.catalog=true;redraw();},"Active")),overview);
+        return;
+      }
+      root.append(strip(tool("← Скины",()=>{st.catalog=false;redraw();})));
+      for(let i=start;i<rows.length;i++){
+        const r=rows[i];
+        records.push({label:r.t,key:items.opts[items.sel]+":"+r.t,make:()=>{
+          const b=tool(r.t,()=>ui("row",i),r.on?"Active":"");
+          if(current)b.prepend(picture(r.picture||current,r.picture?current:null));return b;
+        }});
+      }
+      searchBox(m,root,records,true);return;
+    }
+    if(m.title.startsWith("Delete ")&&m.title.endsWith(".dem?")){
+      root.append(el("div","Hint","Запись будет удалена из журнала и с диска."));
+      root.append(strip(tool("Удалить демку",()=>ui("row",0),"Danger Grow")));
+      return;
+    }
+    if(m.title.startsWith("Watch ")&&m.title.endsWith("?")){
+      root.append(el("div","Hint","Карта закроется, назначение ботов сбросится."));
+      root.append(strip(tool("▶ Смотреть демку",()=>ui("row",1),"Active Grow")));
+      return;
+    }
+    if(m.title==="Конфликт клавиш"||m.title==="Проверка конфига"){
+      for(let i=0;i<rows.length;i++){
+        const r=rows[i];
+        if(r.kind==="Info")root.append(el("div","Hint",r.t));
+        else root.append(strip(tool(r.t,()=>ui("row",i),
+          r.t.startsWith("Запустить")?"Active Grow":"Grow")));
+      }
+      return;
+    }
+    if(m.title==="Your configs")root.append(strip(tool("Открыть папку конфигов",()=>send("configs"))));
+    if(m.title==="Запись и автоботы"){
+      for(let i=0;i<rows.length;i++){
+        const r=rows[i];
+        if(r.kind==="Toggle")root.append(toggle(r.t,r.on,()=>ui("row",i)));
+        else if(r.opts?.length)root.append(label(r.t,dropdown(r.opts,r.sel,j=>ui("row",i,j))));
+      }
+      return;
+    }
+    if(m.title.startsWith("Folder · ")){
+      const key = "Folders on " + m.map + ":" + m.title.slice("Folder · ".length);
+      for(let i=0;i<rows.length;i++){
+        const r=rows[i], text=({"Open folder":"Открыть папку","Rename folder":"Переименовать","Delete folder…":"Удалить папку…"})[r.t]||r.t;
+        root.append(strip(tool(text,()=>ui("row",i),r.accent?"Danger Grow":"Grow")));
+      }
+      root.append(strip(tool(favorites.has(key)?"★ Убрать из избранного":"☆ Добавить в избранное",()=>{remember(key,true);redraw();},"Grow")));
+      return;
+    }
+    for(let i=start;i<rows.length;i++){
+      const r=rows[i], folder=m.title.startsWith("Folders on ");
+      records.push({label:r.t,key:m.title+":"+r.t,
+        remove:folder&&r.folderDelete?()=>ui("folderDelete",i):null,
+        removeLabel:"Удалить папку…", actions:!(folder&&i===0), make:()=>{
+        if(m.title==="Your configs"&&["auto","cfg","cfg-check","cfg-auto-held"].includes(r.val)){
+          const held=r.val==="cfg-auto-held", check=held||r.val==="cfg-check";
+          const prefix=held?"Автозапуск пропущен · ":r.val==="auto"?"Автозапуск · ":"";
+          return strip(el("strong","",prefix+r.t+".cfg"),tool(check?"Проверить":"▶ Exec",()=>ui("row",i)));
+        }
+        if(folder)return tool(i?"▱   "+r.t+(r.on?" · текущая":""):"+ Новая папка",()=>ui("row",i),i?"Grow":"Active Grow");
+        return item(i);
+      }});
+    }
+  }
+  searchBox(m,root,records);
+}
+const nativeEditor = "#rows input:not([type=checkbox]):not([type=range]), #rows select";
+document.addEventListener("pointerdown",e=>{
+  if(e.target.closest(nativeEditor))send("focus");
+  else if(document.activeElement?.matches(nativeEditor)&&!keyboard&&screen?.ask==null)send("release");
+});
+let restoringEditor=false;
+document.addEventListener("focusout",e=>{
+  if(restoringEditor||!e.target.matches(nativeEditor)||keyboard||screen?.ask!=null)return;
+  if(e.relatedTarget){
+    if(!e.relatedTarget.closest?.(nativeEditor))send("release");
+    return;
+  }
+  // Native activation itself briefly blurs WebView2 without a new DOM target.
+  // Wait until Chromium has settled, and return the keyboard only if editing actually ended.
+  requestAnimationFrame(()=>{
+    if(!restoringEditor&&!keyboard&&screen?.ask==null&&!document.activeElement?.matches(nativeEditor))send("release");
+  });
+});
+document.addEventListener("keydown",e=>{
+  if(screen?.panel==="group"&&state(screen).deleteRequest){
+    if(e.code==="Escape"&&cancelGroupDelete()){e.preventDefault();return;}
+    if(e.ctrlKey)return;
+  }
+  if(!panel.hidden||!screen?.view||e.target.matches("input,select")||e.repeat)return;
+  if(e.ctrlKey&&e.code==="KeyF"){e.preventDefault();menu.querySelector(".Search")?.focus();return;}
+  if(screen.view!=="scene"||(!keyboard&&!detail&&screen.panel!=="timeline"))return;
+  const ids=screen.scene.flatMap((x,i)=>selected.has(x.name)?[i]:[]);
+  if(e.ctrlKey&&e.code==="KeyA"){screen.scene.forEach(x=>selected.add(x.name));redraw();}
+  else if(e.ctrlKey&&e.code==="KeyZ")ui("undo");
+  else if(detail&&e.code==="F2")ui("rename",screen.scene.findIndex(x=>x.name===detail));
+  else if(ids.length===1&&e.code==="F2")ui("rename",ids);
+  else if(e.ctrlKey&&ids.length&&["KeyC","KeyD","KeyV"].includes(e.code))ui(({KeyC:"copy",KeyD:"duplicate",KeyV:"paste"})[e.code],ids);
+  else return;
+  e.preventDefault();
+});
+let last = "",brand="FakeDemo";
 let titleEntrance;
 function render(m) {
+  closePopup();
+  const contents = document.getElementById("rows");
+  const active = document.activeElement;
+  const editing = contents.contains(active) && active.matches(nativeEditor);
+  const sameEditor = editing && active.dataset.fdInput && !m.closed && m.ask == null && screen && screen.ask == null &&
+    [m.title,m.view,m.module,m.folder,m.panel].every((v,i)=>v===[screen.title,screen.view,screen.module,screen.folder,screen.panel][i]);
+  const savedInput = sameEditor ? { key:active.dataset.fdInput, value:active.value, start:active.selectionStart,end:active.selectionEnd } : null;
+  if(editing&&!savedInput&&!keyboard&&screen?.ask==null)send("release");
+  if(m.closed&&screen?.panel==="group")delete state(screen).deleteRequest;
+  const opening=!screen||screen.closed;
+  if(m.view!=="wall")paletteOpen=false;
+  if(m.view!=="scene"||screen?.folder!==m.folder)detail=context="";
+  if(opening && m.panel==="group") {scope=m.folder;selected.clear();read("selection",[]).forEach(n=>selected.add(n));}
+  if(screen?.view) state(screen).top=contents.scrollTop;
+  if(previewDrawingScale!==null&&!m.closed&&(m.view!=="scene"||m.panel))finishScalePreview(prefs.scale);
+  screen = m;
+  const modernPrompt=!m.view&&(m.ask!=null||/^Delete .+\?$/.test(m.title||""));
+  menu.classList.toggle("Editor",!!m.view||modernPrompt);
+  menu.classList.toggle("LegacyRows",!m.view&&!modernPrompt);
+  if(m.view!=="scene" || m.closed) keyboard=false;
   if (m.closed) {
+    finishScalePreview(prefs.scale);
+    cancelAnimationFrame(scaleFrame);scaleFrame=0;displayScale=prefs.scale;lastSize="";layout="";
+    if (!panel.hidden) { pending = false; showKeys(false); }
     last = "";
+    delete contents.dataset.kind;
+    noticeEffect?.cancel();noticeEffect=null;
     titleEntrance?.cancel();
     return;
   }
   size = m.s || 0;
-  document.body.style.zoom = zoom();
+  menu.classList.toggle("Companion", !!m.companion);
+  dismiss.hidden = !m.panel&&!m.module&&!m.companion&&m.view!=="scene"&&!modernPrompt;
+  if(m.backCloses && m.module) dismiss.hidden=false;
+  keysBtn.hidden = panel.hidden;
+  const pinned=m.panel || (m.view==="wall"?m.module:null);
+  pin.hidden=!pinned;
+  pin.className=read("pin."+pinned,false)?"Active":"";
+  pin.textContent=pin.className?"◆":"◇";
+  pin.onclick=()=>{store("pin."+pinned,!pin.className);redraw();};
+  god.hidden=m.view!=="scene"||!!m.panel||!!detail;
+  if(!god.hidden){
+    const r=m.rows[5];god.textContent=r.sel===2?"◇ Ghost":"◇ God";god.className=r.sel?"Active":"";
+    god.onclick=()=>ui("row",5,(r.sel+1)%r.opts.length);
+    if(opening){
+      for(const name of panels)if(read("pin."+name,false))send(`panel ${name} 2`);
+      if(!m.companion&&read("pin.fm_open wallhack",false))send("cmd fm_open wallhack");
+    }
+  }
+  styleUI();
+  const changed=geometry(m);
   const title = document.getElementById("title");
   const rows = document.getElementById("rows");
   // the same screen again (a switch flipped): no entrance
-  const again = last === m.title;
-  last = m.title;
-  title.textContent = m.title;
-  rows.replaceChildren(...m.rows.map((r, i) => row(r, i + 1, m.rows)));
+  const viewId=[m.title,m.panel==="settings"?accentOpen?"accent":!!state(m).notifications:m.view==="wall"?paths:m.view==="skins"?!!state(m).catalog:""].join("|");
+  const again = !changed && last === viewId;
+  last = viewId;
+  const names={scene:"FakeDemo",movement:"Мувмент",context:"Мувмент",tools:"Инструменты",settings:"Настройки",timeline:"Таймлайн",group:"Правка",modelsT:"Модели",modelsCT:"Модели",skins:"Скины",wall:"Wallhack",palette:"Wallhack",demos:"Журнал демок",take:"Демка","Your configs":"Конфиги"};
+  if(panel.hidden)brand=names[layout]||(layout.startsWith("Folders on ")?"Папки":"FakeDemo");
+  document.querySelector(".Brand").textContent=panel.hidden?brand:"Клавиши";
+  const caption=m.title==="New movement"?"Новый мувмент":/^Delete .+\?$/.test(m.title||"")?"Подтверждение удаления":m.title;
+  title.textContent=" /  "+(layout==="palette"?"Цвета":layout==="scene"?m.map||m.folder:context||m.folder||caption);
+  lazyPictures.disconnect();
+  restoringEditor=!!savedInput;
+  try {
+    rows.replaceChildren();
+    if(m.view) desktopPanel(m,rows);
+    else if(modernPrompt){
+      m.rows.forEach((r,i)=>{
+        if(/^(←\s*)?(Back|Cancel)$/.test(r.t))return;
+        const text=r.t.replace(/^Record as (.+)$/,"Записать как $1").replace(/^Delete movement$/,"Удалить мувмент").replace(/^Delete (\d+) movements$/,"Удалить мувменты: $1");
+        rows.append(strip(tool(text,()=>click("b"+(i+1)),r.accent?"Danger Grow":"Active Grow")));
+      });
+    }else rows.append(...m.rows.map((r,i)=>row(r,i+1,m.rows)));
+    if(savedInput){
+      const field=rows.querySelector('[data-fd-input="'+savedInput.key+'"]');
+      if(field){
+        field.value=savedInput.value;
+        field.focus({preventScroll:true});
+        if(savedInput.start!=null)field.setSelectionRange(savedInput.start,savedInput.end);
+      }else if(!keyboard)send("release");
+    }
+  } finally { restoringEditor=false; }
   if (m.ask != null) {
     // the window takes the keyboard from the game for the field and gives it back after Enter / Esc
-    const a = el("div", "Row Ask"), f = el("input");
-    f.placeholder = m.ask || "name";
+    const a = el("div", "Strip Ask"), f = el("input","PromptText Grow");
+    f.placeholder = m.ask==="or type your own name"?"Имя мувмента":m.ask||"Имя";
     f.maxLength = 64;
     f.onkeydown = e => {
       if (e.key === "Enter") { send("text " + f.value); e.preventDefault(); }
       else if (e.key === "Escape") { send("text "); e.preventDefault(); }
     };
     f.onmousedown = () => send("focus");
-    const ok = el("div", "AskOk", "OK ↵");
-    ok.onclick = () => send("text " + f.value);
+    const ok = tool("OK ↵",()=>send("text " + f.value),"Active");
     a.append(f, ok);
     rows.prepend(a);
     send("focus");
     setTimeout(() => f.focus(), 50);
   }
-  if (m.close) {
+  if ((m.close || m.view==="list") && m.view!=="scene"&&!paletteOpen&&!modernPrompt&&!(m.backCloses&&!dismiss.hidden)) {
     const c = el("div", "Row"), b = el("div", "Item Close");
-    b.append(el("div", "Key", 9), el("div", "ItemText", m.close));
-    b.onclick = () => click("b9");
+    b.append(el("div", "Key", 9), el("div", "ItemText", m.close==="Close"?"Закрыть":"← Назад"));
+    b.onclick = () => m.view==="list" ? ui("back") : click("b9");
     c.append(b); rows.append(c);
   }
+  if(m.view) rows.scrollTop=state(m).top;
   Array.from(rows.children).forEach((r, i) => {
     r.style.animationDelay = ((i + 1) * 0.022) + "s";
     if (again) r.style.animation = "none";
   });
-  titleEntrance?.cancel();
-  if (!again) {
-    titleEntrance = title.animate([{ opacity: 0, transform: "translateX(-14px)" },
-      { opacity: 1, transform: "translateX(0)" }], { duration: 200, easing: "cubic-bezier(.2, 1.3, .4, 1)" });
+  if(!prefs.hints)syncHints();
+  if(m.recording && prefs.indicator)title.textContent="● REC  "+title.textContent;
+  if(!again||prefs.motion===2)titleEntrance?.cancel();
+  if (!again && prefs.motion!==2) {
+    titleEntrance = (opening?menu:rows).animate([{opacity:0,transform:prefs.motion?"translateY(14px) scale(.92)":"translateY(5px) scale(.985)"},
+      {opacity:1,transform:"none"}],{duration:prefs.motion?320:160,easing:prefs.motion?"cubic-bezier(.22,1.52,.46,1)":"cubic-bezier(.18,.75,.3,1)"});
   }
   fit();
 }
 
-// size: the corner follows the cursor, the plugin stores the step on release
-const grip = document.getElementById("grip");
-grip.addEventListener("pointerdown", e => {
-  grip.setPointerCapture(e.pointerId); grip.classList.add("On");
-  const x0 = e.screenX, w0 = 460 * zoom(), s0 = size;
-  const move = ev => {
-    const s = Math.max(-20, Math.min(40, Math.round(((w0 + (ev.screenX - x0) / devicePixelRatio) / 460 - 0.7) / 0.015)));
-    if (s !== size) { size = s; document.body.style.zoom = zoom(); fit(); }
-  };
-  const up = () => {
-    grip.removeEventListener("pointermove", move); grip.classList.remove("On");
-    if (size !== s0) send("cmd fm_menusize " + size);
-  };
-  grip.addEventListener("pointermove", move);
-  grip.addEventListener("pointerup", up, { once: true });
-});
-
-if (host) host.addEventListener("message", e => render(e.data));
+if (host) {
+  host.addEventListener("message", ({data}) => {
+    if(data.sampling)return;
+    if(Array.isArray(data.openedPanels)){
+      openedPanels=new Set(data.openedPanels);openedModule=data.openedModule;
+      for(const b of menu.querySelectorAll("[data-opens-panel]"))b.setAttribute("aria-pressed",openedPanels.has(b.dataset.opensPanel));
+      for(const b of menu.querySelectorAll("[data-opens-module]"))b.setAttribute("aria-pressed",openedModule===b.dataset.opensModule);
+      return;
+    }
+    if(Number.isInteger(data.previewScale)){previewScale(data.previewScale);return;}
+    if(Number.isInteger(data.commitScale)){finishScalePreview(data.commitScale);return;}
+    if(data.sample!=null){
+      const apply=sampleTarget;sampleTarget=null;
+      if(data.sample==="error")toast("Не удалось получить кадр игры");
+      else apply?.(data.sample);
+      return;
+    }
+    if(data.closePopup){closePopup();return;}
+    if(data.escape){
+      if(!screen||screen.closed)return;
+      if(cancelGroupDelete())return;
+      if(!panel.hidden){backKey();return;}
+      if(screen.ask!=null){send("text ");return;}
+      const active=document.activeElement;
+      if(active?.matches(nativeEditor)){
+        if(active.dataset.fdInput==="offset")active.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+        active.blur();send("release");return;
+      }
+      if(accentOpen){accentOpen=false;redraw();return;}
+      if(paletteOpen){paletteOpen=false;redraw();return;}
+      if(detail&&screen.view==="scene"&&!screen.panel){cancelClick();detail=context="";redraw();return;}
+      if(screen.panel){send(`panel ${screen.panel} 0`);return;}
+      send("cmd fm_back");return;
+    }
+    if(data.switches){
+      switchBits=data.switches;
+      for(const b of menu.querySelectorAll("[data-switch]"))b.setAttribute("aria-pressed",switchBits[b.dataset.switch]==="1");
+      if(screen?.view==="wall"&&!paletteOpen){
+        [0,6,10].forEach((i,j)=>screen.rows[i].on=switchBits[j]==="1");
+        const nodes=menu.querySelectorAll(".Tog");
+        nodes[0]?.classList.toggle("On",screen.rows[paths?6:0].on);
+        if(paths)nodes[1]?.classList.toggle("On",screen.rows[10].on);
+      }
+      return;
+    }
+    if(data.cursorTick!=null){if(screen?.panel==="timeline")state(screen).follow?.(data.cursorTick);return;}
+    if(data.notice!=null){
+      clearTimeout(window.noticeTimeout);
+      if((!data.recording||!prefs.indicator)&&(!data.notice||prefs.notify!==0||data.notice==="REC")){send("quiet");return;}
+      document.querySelector("#head").hidden=true;
+      document.querySelector("#head").style.display="none";
+      menu.style.width="350px";menu.style.height="auto";
+      styleUI();
+      const rec=data.recording&&prefs.indicator;
+      const noticeRows=document.querySelector("#rows"),kind=rec?"rec":"text";
+      if(noticeRows.dataset.kind!==kind||(!rec&&noticeRows.textContent!==data.notice)){
+        noticeRows.dataset.kind=kind;
+        noticeRows.replaceChildren(...(rec?[el("span","RecDot Pulse"),document.createTextNode("Запись  ·  REC")]:[document.createTextNode(data.notice)]));
+        noticeEffect?.cancel();
+        if(prefs.motion!==2)noticeEffect=menu.animate([{opacity:0,transform:prefs.motion?"translateY(12px) scale(.93)":"translateY(5px)"},{opacity:1,transform:"none"}],
+          {duration:prefs.motion?320:160,easing:prefs.motion?"cubic-bezier(.22,1.52,.46,1)":"cubic-bezier(.18,.75,.3,1)"});
+      }
+      send(`layout toast${prefs.corner} ${prefs.corner%2?3:200} ${prefs.corner>1?200:3} 0`);
+      fit();
+      if(!rec)window.noticeTimeout=setTimeout(()=>send("quiet"),3000);
+      return;
+    }
+    if(data.position){rect.pos=data.position;saveBox();return;}
+    if(data.thumbnail){
+      for(const img of document.querySelectorAll(`img[data-name="${data.thumbnail}"][data-retry]`))
+        if(data.found)img.src=`https://fm.portraits/${data.thumbnail}.png?1`;else img.onerror();
+      return;
+    }
+    if (data.releaseKey) { pending = false; showKeys(false); return; }
+    if (data.cancelKey) { backKey(); return; }
+    if (!data.keys) { render(data); return; }
+    actions = data.keys;
+    if (pending) {
+      pending = false;
+      if (data.error) { panel.querySelector(".Conflict").textContent = data.error; fit(); return; }
+      backKey();
+    } else if (!panel.hidden) {
+      if (editing) editKey(actions.find(a => a.id === editing.id), fromList); else listKeys();
+    }
+    if (screen && !screen.closed && screen.ask == null) render(screen);
+  });
+  send("notify "+prefs.notify);
+  send("keys");
+}
 else render({ title: "Main", close: "Close", s: 20, rows: [   // opened in a browser: a sample screen
   { t: "Record new movement", kind: "Primary" }, { t: "Movements ›", kind: "Button", val: "4" },
   { t: "Bots play", kind: "Choice", opts: ["Off", "Once", "Loop"], sel: 2, div: true }, { t: "Wallhack", kind: "Toggle", on: true },
