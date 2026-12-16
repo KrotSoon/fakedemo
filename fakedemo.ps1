@@ -113,6 +113,10 @@ function Save-KeyBinds($binds, $edit = $null) {
         elseif ($edit.Key -and $b.Key -eq $edit.Key) { $b.Key = "" }
       }
     }
+    $menu = @($binds | Where-Object { $_.Cmd -eq 'fm_menu' })
+    if ($menu.Count -and (-not $menu[0].Key -or @($binds | Where-Object { $_.Cmd -ne 'fm_menu' -and $_.Key -eq $menu[0].Key }).Count)) {
+      throw 'Сначала назначь другую клавишу для меню FakeDemo'
+    }
     foreach ($b in $binds) { $o[$b.Cmd] = [string]$b.Key }
     New-Item -ItemType Directory -Force $Data | Out-Null
     Write-Whole $KeysFile (ConvertTo-Json $o)
@@ -380,7 +384,7 @@ function Split-FdCfgCommands([string]$text) {
 }
 
 # Restrict recognized recovery and menu keys to known CS2 key names; never interpolate arbitrary CFG text.
-$FdMenuKeyPattern = '^(?:[a-z0-9.,/\[\]\x60-]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|MWHEEL(?:UP|DOWN)|INS|DEL|HOME|END|PGUP|PGDN|TAB|SPACE|ENTER|BACKSPACE|CAPSLOCK|(?:L|R)?(?:SHIFT|CTRL|ALT)|(?:UP|DOWN|LEFT|RIGHT)ARROW|KP_[A-Z0-9_]+)$'
+$FdMenuKeyPattern = '^(?:[a-z0-9.,/=\[\]\x27\x5c\x60-]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|MWHEEL(?:UP|DOWN)|INS|DEL|HOME|END|PGUP|PGDN|TAB|SPACE|ENTER|BACKSPACE|CAPSLOCK|PAUSE|SEMICOLON|(?:L|R)?(?:SHIFT|CTRL|ALT)|(?:UP|DOWN|LEFT|RIGHT)ARROW|KP_[A-Z0-9_]+)$'
 
 function Read-FdCfgEffect([string]$name, $files, $aliases, $knownAliases, $changes, $walk) {
   if (-not $files.ContainsKey($name)) { throw "external or missing exec: $name" }
@@ -425,10 +429,10 @@ function Add-FdCfgCommands([string]$text, $files, $aliases, $knownAliases, $chan
 }
 
 function Write-FdCfgPreflight([string]$dst, [string[]]$run) {
-  $files = @{}; $knownAliases = @{}; $possible = @{}
+  $files = @{}; $knownAliases = @{}
   $menuKey = [string](@(Key-Binds | Where-Object Cmd -eq 'fm_menu' | Select-Object -First 1).Key)
-  if ($menuKey -notmatch $FdMenuKeyPattern) { $menuKey = 'h' }   # only used as an explicit recovery suggestion
-  $possible[$menuKey] = $true
+  $hasMenu = $menuKey -match $FdMenuKeyPattern
+  $suggestion = if ($hasMenu) { $menuKey } else { 'h' }
   foreach ($f in (Get-ChildItem -LiteralPath $dst -Filter *.cfg -File -Recurse)) {
     $key = ($f.FullName.Substring($dst.Length + 1) -replace '\\','/') -replace '\.cfg$',''
     $text = [IO.File]::ReadAllText($f.FullName)
@@ -440,23 +444,13 @@ function Write-FdCfgPreflight([string]$dst, [string[]]$run) {
     $changes = @{}; $reason = ''
     try {
       Read-FdCfgEffect $name $files @{} $knownAliases $changes @{ Stack = @{}; Count = 0 }
-      foreach ($key in $changes.Keys) { if ($changes[$key]) { $possible[$key] = $true } }
     } catch { $reason = $_.Exception.Message }
     $effects[$name] = @{ Changes = $changes; Reason = $reason }
   }
 
-  $report = [ordered]@{}; $autoKeys = @{}; $autoKeys[$menuKey] = $true
+  $report = [ordered]@{}; $autoKeys = @{}; $held = @{}
+  if ($hasMenu) { $autoKeys[$menuKey] = $true }
   $allowed = New-Object 'System.Collections.Generic.List[string]'
-  foreach ($name in ($files.Keys | Sort-Object)) {
-    $effect = $effects[$name]; $changes = $effect.Changes
-    $menu = @($changes.Keys | Where-Object { $changes[$_] } | Sort-Object)
-    $lost = @($possible.Keys | Where-Object { $changes.ContainsKey($_) -and -not $changes[$_] } | Sort-Object)
-    $status = if ($effect.Reason) { 'unknown' } elseif ($lost.Count -and -not $menu.Count) { 'repair' } else { 'ok' }
-    $report[$name] = [ordered]@{
-      status = $status; reason = $effect.Reason; removed = ($lost -join ', '); menu = ($menu -join ', ')
-      recovery = $menuKey; autoSkipped = $false
-    }
-  }
   foreach ($command in $run) {
     $name = $command.Substring('exec fdc/'.Length)
     $effect = $effects[$name]
@@ -464,9 +458,21 @@ function Write-FdCfgPreflight([string]$dst, [string[]]$run) {
     foreach ($k in $effect.Changes.Keys) {
       if ($effect.Changes[$k]) { $after[$k] = $true } else { $after.Remove($k) }
     }
-    if ($effect.Reason -or -not $after.Count) { $report[$name].autoSkipped = $true; continue }
+    if ($effect.Reason -or -not $after.Count) { $held[$name] = $true; continue }
     $autoKeys = $after
     $allowed.Add($command)
+  }
+  $report['_initial'] = [ordered]@{ menu = (@($autoKeys.Keys | Sort-Object) -join ', '); recovery = $suggestion }
+  foreach ($name in ($files.Keys | Sort-Object)) {
+    $effect = $effects[$name]; $changes = $effect.Changes
+    $menu = @($changes.Keys | Where-Object { $changes[$_] } | Sort-Object)
+    $removed = @($changes.Keys | Where-Object { -not $changes[$_] } | Sort-Object)
+    $lost = @($autoKeys.Keys | Where-Object { $changes.ContainsKey($_) -and -not $changes[$_] } | Sort-Object)
+    $status = if ($effect.Reason) { 'unknown' } elseif (-not $menu.Count -and $lost.Count -eq $autoKeys.Count) { 'repair' } else { 'ok' }
+    $report[$name] = [ordered]@{
+      status = $status; reason = $effect.Reason; removed = ($removed -join ', '); menu = ($menu -join ', ')
+      recovery = $suggestion; autoSkipped = $held.ContainsKey($name)
+    }
   }
   # Deferred exec in a bind/alias must not re-enter a held CFG without review.
   # Work only on generated copies; keep all other commands in the binding intact.
@@ -484,7 +490,7 @@ function Write-FdCfgPreflight([string]$dst, [string[]]$run) {
             param($call)
             $target = $call.Groups[3].Value.ToLowerInvariant()
             $entry = $report[$target]
-            if ($entry -and $entry.status -ne 'ok') { return "$($call.Groups[1].Value)$($call.Groups[2].Value)fm_cfg_review $target" }
+            if ($entry) { return "$($call.Groups[1].Value)$($call.Groups[2].Value)fm_cfg_review $target" }
             $call.Value
           })
           $line.Groups[1].Value + $body + $line.Groups[3].Value
@@ -494,7 +500,7 @@ function Write-FdCfgPreflight([string]$dst, [string[]]$run) {
     if ($routed -cne $text) {
       [IO.File]::WriteAllText((Join-Path $dst "$name.cfg"), $routed, (New-Object Text.UTF8Encoding $false))
     }
-    if ($report[$name].status -eq 'repair') {
+    if ($report[$name].status -ne 'unknown' -and -not $report[$name].menu -and ($report[$name].removed -or -not $hasMenu)) {
       # A command sent next to exec may run before the queued CFG. Keep the
       # recovery bind as the last command inside the confirmed CFG itself.
       $recover = Join-Path $dst "__fd_recover/$name.cfg"
@@ -766,6 +772,10 @@ function Install-Cfg($s, $Account) {
   $null = Custom-CfgState $csgo
   $cfg = Join-Path $csgo "cfg"
   $binds = @(Key-Binds)
+  $menu = @($binds | Where-Object Cmd -eq 'fm_menu')
+  if ($menu.Count -and (-not $menu[0].Key -or @($binds | Where-Object { $_.Cmd -ne 'fm_menu' -and $_.Key -eq $menu[0].Key }).Count)) {
+    throw 'В настройках нет отдельной клавиши для меню FakeDemo. Назначь её в разделе «Клавиши» и повтори запуск.'
+  }
   foreach ($f in Get-ChildItem (Join-Path $Here "game\cfg\*.cfg")) {
     $text = [IO.File]::ReadAllText($f.FullName) -replace '\{\{VERSION\}\}', $Version
     # the key lines from the launcher's choice

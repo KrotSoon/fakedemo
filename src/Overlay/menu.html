@@ -347,7 +347,23 @@ let actions = [], screen, editing, pending = false, fromList = false, resetting 
 const changedKey = a => a.defaultKey != null && a.key.toUpperCase() !== a.defaultKey.toUpperCase();
 const button = (text, fn) => { const b = el("button", "", text); b.onclick = fn; return b; };
 const owner = key => key && actions.find(a => a.key.toUpperCase() === key.toUpperCase());
+let bindSequence=0, bindTimer;
+function clearBindRequest(){clearTimeout(bindTimer);pending=false;}
+function submitBind(edit){
+  if(pending)return;
+  const request=++bindSequence;
+  pending=request;
+  send("bind "+request+" "+edit);
+  bindTimer=setTimeout(()=>{
+    if(pending!==request)return;
+    clearBindRequest();
+    const conflict=panel.querySelector(".Conflict");
+    if(conflict)conflict.textContent="Нет подтверждения. Закройте редактор или попробуйте ещё раз.";
+    fit();
+  },4000);
+}
 function showKeys(open) {
+  clearBindRequest();
   panel.hidden = !open;
   document.getElementById("rows").hidden = open;
   keysBtn.textContent = open ? "Назад" : "Клавиши";
@@ -388,8 +404,7 @@ function listKeys() {
         el("p", "", `Изменённых назначений: ${count}. Снятые клавиши тоже вернутся.`),
         el("div", "Conflict"), button("Сбросить все", () => {
           if (pending) return;
-          pending = true;
-          send("bind reset-all");
+          submitBind("reset-all");
         }), button("Отмена · Esc", backKey));
     });
     reset.className = "Reset";
@@ -421,7 +436,7 @@ function editKey(a, list = false) {
     reset.className = "Reset";
     panel.append(reset);
   }
-  if (a.key && a.defaultKey !== "") panel.append(button("Снять назначение", () => chooseKey("")));
+  if (a.key && a.defaultKey !== "" && a.id!=="fm_menu") panel.append(button("Снять назначение", () => chooseKey("")));
   panel.append(button("Отмена · Esc", backKey));
 }
 function chooseKey(key, confirmed = false) {
@@ -429,11 +444,12 @@ function chooseKey(key, confirmed = false) {
   const conflict = panel.querySelector(".Conflict"), used = owner(key);
   conflict.replaceChildren();
   if (key == null) conflict.append(el("p", "", "Недоступная клавиша. 1–9 заняты меню."));
+  else if ((!key && editing.id==="fm_menu") || (used?.id==="fm_menu" && used!==editing))
+    conflict.append(el("p","","Сначала назначьте другую клавишу для меню FakeDemo."));
   else if (!confirmed && used && used !== editing) {
     conflict.append(el("p", "", `${key.toUpperCase()} — ${used.text}`), button("Заменить", () => chooseKey(key, true)));
   } else {
-    pending = true;
-    send("bind " + JSON.stringify({ Cmd: editing.id, Key: key }));
+    submitBind(JSON.stringify({ Cmd: editing.id, Key: key }));
   }
   fit();
 }
@@ -955,13 +971,27 @@ function timelinePanel(m,root,play){
   root.append(strip(play,dropdown(["Без шага","Шаг 0,1 с","0,25 с","0,5 с","1 с"],st.snap,i=>{st.snap=i;redraw();}),
     tool("−",()=>{st.zoom=Math.max(1,st.zoom-.5);redraw();}),el("span","",st.zoom*100+"%"),tool("+",()=>{st.zoom=Math.min(8,st.zoom+.5);redraw();})),tracks);
   const time=el("input");time.dataset.fdInput="offset";time.type="text";time.inputMode="decimal";time.autocomplete="off";time.style.width="95px";
-  st.current=Math.min(st.current,Math.max(0,data.length-1));
-  const current=el("strong");
-  let baseline=data[st.current]?.offset||0,scheduled=null;
-  const cancelPending=()=>{if(st.offsetTimer!=null){clearTimeout(st.offsetTimer);st.offsetTimer=null;}};
+  const sameTrack=(x,p)=>x?.name===p?.name && x?.identity===p?.identity;
+  const previous=data.findIndex(x=>sameTrack(x,st.track));
+  st.current=previous<0?0:previous;
+  const current=el("strong"),status=el("small","Hint");
+  const hint=text=>{st.offsetHint=text;status.textContent=text;};
+  status.textContent=st.offsetHint||"";
+  let baseline=data[st.current]?.offset||0;
+  const dropPending=()=>{clearTimeout(st.offsetTimer);st.offsetTimer=null;st.offsetEdit=null;};
   const show=ticks=>{time.value=+(ticks/64).toFixed(3);};
-  function choose(i){cancelPending();scheduled=null;st.current=i;current.textContent=data[i]?.name||"—";baseline=data[i]?.offset||0;show(baseline);}
-  choose(st.current);
+  function choose(i){
+    dropPending();hint("");st.current=i;st.track=data[i];
+    current.textContent=data[i]?.name||"—";baseline=data[i]?.offset||0;show(baseline);
+  }
+  st.track=data[st.current];
+  current.textContent=st.track?.name||"—";
+  time.dataset.fdTrack=JSON.stringify([m.map,st.track?.name,st.track?.identity,baseline]);
+  const pendingEdit=st.offsetEdit;
+  if(pendingEdit&&(!sameTrack(st.track,pendingEdit)||m.map!==pendingEdit.map||baseline!==pendingEdit.base)){
+    dropPending();hint("Сдвиг не сохранён: мувмент изменился.");
+  }
+  show(st.offsetEdit?.ticks??baseline);
   const readTicks=()=>{
     const raw=time.value.trim().replace(",", ".");
     if(!raw)return null;
@@ -969,39 +999,47 @@ function timelinePanel(m,root,play){
     const sec=Number(raw);
     return Number.isFinite(sec)?clamp(Math.round(sec*64),-38400,38400):null;
   };
-  const emit=ticks=>{baseline=ticks;ui("offset",st.current,ticks);};
+  const emit=(ticks,index)=>{baseline=ticks;ui("offset",index,ticks);};
   function commit(){
     const ticks=readTicks();
-    if(!time.isConnected||!data[st.current])return;
-    cancelPending();scheduled=null;show(ticks??baseline);
-    if(ticks!=null&&ticks!==baseline)emit(ticks);
+    if(restoringEditor||!time.isConnected||!data[st.current])return;
+    dropPending();show(ticks??baseline);
+    if(ticks!=null&&ticks!==baseline&&String(ticks)!==time.dataset.fdSubmitted){time.dataset.fdSubmitted=String(ticks);emit(ticks,st.current);}
   }
   function schedule(ticks){
-    cancelPending();
-    const rev=screen.revision,track=st.current;
-    scheduled=ticks;
+    clearTimeout(st.offsetTimer);
+    const x=data[st.current];
+    if(!x)return;
+    const draft={name:x.name,identity:x.identity,map:m.map,base:baseline,ticks,remainder};
+    st.offsetEdit=draft;
     st.offsetTimer=setTimeout(()=>{
-      st.offsetTimer=null;
-      if(scheduled!==ticks)return;
-      if(!screen||screen.revision!==rev||screen.panel!=="timeline"||st.current!==track)return;
-      scheduled=null;if(ticks!==baseline&&time.isConnected)emit(ticks);
+      if(st.offsetEdit!==draft)return;
+      dropPending();
+      if(!screen||screen.closed||screen.ask!=null||stateKey(screen)!==stateKey(m)||screen.map!==draft.map)return;
+      const i=screen.scene.findIndex(row=>sameTrack(row,draft));
+      if(i<0||screen.scene[i].offset!==draft.base){redraw();return;}
+      if(ticks!==draft.base){
+        const field=menu.querySelector('[data-fd-input="offset"]');
+        if(field)field.dataset.fdSubmitted=String(ticks);
+        ui("offset",i,ticks);
+      }
     },140);
   }
   const tickStep=()=>step?step*64:1;
-  let remainder=0;
-  time.oninput=()=>{cancelPending();scheduled=null;remainder=0;};
+  let remainder=st.offsetEdit?.remainder??0;
+  time.oninput=()=>{dropPending();delete time.dataset.fdSubmitted;hint("");remainder=0;};
   function stepBy(delta){
     const cur=readTicks()??baseline;
-    const raw=clamp(cur+delta+(scheduled===null?0:remainder),-38400,38400);
+    const raw=clamp(cur+delta+(st.offsetEdit==null?0:remainder),-38400,38400);
     const next=Math.round(raw);
     remainder=raw-next;
     if(next===cur)return;
-    show(next);
+    hint("");show(next);
     schedule(next);
   }
   time.onkeydown=e=>{
     if(e.key==="Enter"){e.preventDefault();commit();}
-    else if(e.key==="Escape"){e.preventDefault();cancelPending();scheduled=null;show(baseline);}
+    else if(e.key==="Escape"){e.preventDefault();dropPending();show(baseline);}
     else if(e.key==="ArrowUp"){e.preventDefault();stepBy(tickStep());}
     else if(e.key==="ArrowDown"){e.preventDefault();stepBy(-tickStep());}
   };
@@ -1029,7 +1067,7 @@ function timelinePanel(m,root,play){
         ticks=clamp(Math.round(step&&!v.altKey?Math.round(raw/(step*64))*step*64:raw),-38400,38400);
         block.style.left=pct(ticks-(x.team>=0?lead:0));time.value=(ticks/64).toFixed(3);
       };
-      block.onpointerup=()=>{block.onpointermove=null;if(ticks!==x.offset){if(st.current===i){cancelPending();scheduled=null;baseline=ticks;}ui("offset",i,ticks);}};
+      block.onpointerup=()=>{block.onpointermove=null;if(ticks!==x.offset){if(st.current===i){dropPending();baseline=ticks;}ui("offset",i,ticks);}};
       block.onpointercancel=redraw;
     };
     rail.append(block);
@@ -1045,7 +1083,7 @@ function timelinePanel(m,root,play){
   for(const b of [up,down])b.onmousedown=e=>e.preventDefault();
   const steps=el("div","Steps");steps.append(up,down);
   const controls=bar(current,el("span","Hint","Сдвиг, с"),time,steps,tool("Сбросить",()=>ui("offset",st.current,0)),tool("↶ Отмена",()=>ui("undo")));
-  controls.classList.add("Offset");root.append(controls);
+  controls.classList.add("Offset");root.append(controls,status);
 }
 function cancelGroupDelete(){
   if(screen?.panel!=="group"||!state(screen).deleteRequest)return false;
@@ -1475,8 +1513,11 @@ function render(m) {
   const editing = contents.contains(active) && active.matches(nativeEditor);
   const sameEditor = editing && active.dataset.fdInput && !m.closed && m.ask == null && screen && screen.ask == null &&
     [m.title,m.view,m.module,m.folder,m.panel].every((v,i)=>v===[screen.title,screen.view,screen.module,screen.folder,screen.panel][i]);
-  const savedInput = sameEditor ? { key:active.dataset.fdInput, value:active.value, start:active.selectionStart,end:active.selectionEnd } : null;
+  const savedInput = sameEditor ? { key:active.dataset.fdInput, value:active.value, start:active.selectionStart,end:active.selectionEnd, track:active.dataset.fdTrack, submitted:active.dataset.fdSubmitted } : null;
   if(editing&&!savedInput&&!keyboard&&screen?.ask==null)send("release");
+  if(screen?.panel==="timeline"&&(m.closed||m.ask!=null||stateKey(m)!==stateKey(screen)||m.map!==screen.map)){
+    const st=state(screen);clearTimeout(st.offsetTimer);st.offsetTimer=null;st.offsetEdit=null;st.offsetHint="";
+  }
   if(m.closed&&screen?.panel==="group")delete state(screen).deleteRequest;
   const opening=!screen||screen.closed;
   if(m.view!=="wall")paletteOpen=false;
@@ -1547,7 +1588,7 @@ function render(m) {
     if(savedInput){
       const field=rows.querySelector('[data-fd-input="'+savedInput.key+'"]');
       if(field){
-        field.value=savedInput.value;
+        if(!savedInput.track||(field.dataset.fdTrack===savedInput.track&&!savedInput.submitted))field.value=savedInput.value;
         field.focus({preventScroll:true});
         if(savedInput.start!=null)field.setSelectionRange(savedInput.start,savedInput.end);
       }else if(!keyboard)send("release");
@@ -1672,9 +1713,11 @@ if (host) {
     if (data.releaseKey) { pending = false; showKeys(false); return; }
     if (data.cancelKey) { backKey(); return; }
     if (!data.keys) { render(data); return; }
+    if(data.bindRequest!=null && data.bindRequest!==pending)return;
     actions = data.keys;
     if (pending) {
-      pending = false;
+      if(data.bindRequest!==pending)return;
+      clearBindRequest();
       if (data.error) { panel.querySelector(".Conflict").textContent = data.error; fit(); return; }
       backKey();
     } else if (!panel.hidden) {

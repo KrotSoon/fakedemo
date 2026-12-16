@@ -511,7 +511,7 @@ class OverlayForm : Form
     }
 
     // ---- page -> game ----
-    void SyncKeys(string? edit = null, bool initial = false)
+    void SyncKeys(string? edit = null, bool initial = false, OverlayForm? requester = null, int? request = null)
     {
         if (_keys == null) return;
         try
@@ -519,16 +519,22 @@ class OverlayForm : Form
             if (_keys.Sync(_nc.SendChecked, edit) || initial || edit != null)
             {
                 var page = _keys.Page();
-                _web.CoreWebView2.PostWebMessageAsJson(page);
-                if (_side?._ready == true) _side._web.CoreWebView2.PostWebMessageAsJson(page);
-                foreach (var p in _panels.Values)
-                    if (p._ready) p._web.CoreWebView2.PostWebMessageAsJson(page);
+                void Publish(OverlayForm p)
+                {
+                    if (p._ready && !p.IsDisposed)
+                        p._web.CoreWebView2.PostWebMessageAsJson(p == requester ? _keys.Page(bindRequest: request) : page);
+                }
+                Publish(this);
+                if (_side != null) Publish(_side);
+                foreach (var p in _panels.Values) Publish(p);
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            var target = _side?._editingKey == true ? _side : this;
-            target._web.CoreWebView2.PostWebMessageAsJson(_keys.Page("Не удалось обновить клавиши. Проверьте подключение и доступ к файлам."));
+            if (requester?._ready == true && !requester.IsDisposed)
+                requester._web.CoreWebView2.PostWebMessageAsJson(_keys.Page(
+                    ex is InvalidOperationException || ex.InnerException is AggregateException ? ex.Message :
+                    "Не удалось обновить клавиши. Проверьте подключение и доступ к файлам.", request));
         }
     }
 
@@ -667,7 +673,12 @@ class OverlayForm : Form
             TakeKeyboard();
         }
         else if (msg == "release") { _editingKey = _editingText = false; GiveBackKeyboard(); }
-        else if (msg.StartsWith("bind ") && _editingKey && _open) (_main ?? this).SyncKeys(msg.Substring(5));
+        else if (msg.StartsWith("bind ") && _editingKey && _open)
+        {
+            int end = msg.IndexOf(' ', 5);
+            if (end > 5 && int.TryParse(msg.Substring(5, end - 5), out int request))
+                (_main ?? this).SyncKeys(msg.Substring(end + 1), requester: this, request: request);
+        }
         else if (msg.StartsWith("cmd ") && _open)
         {
             if (msg.StartsWith("cmd fm_click "))

@@ -722,6 +722,26 @@ public partial class FakeMimic
         catch (System.Text.Json.JsonException) { return new(); }
     }
 
+    HashSet<string>? _cfgMenuKeys;
+    const string CfgKey = @"\A(?:[a-z0-9.,/=\[\]\x27\x5c\x60-]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|MWHEEL(?:UP|DOWN)|INS|DEL|HOME|END|PGUP|PGDN|TAB|SPACE|ENTER|BACKSPACE|CAPSLOCK|PAUSE|SEMICOLON|(?:L|R)?(?:SHIFT|CTRL|ALT)|(?:UP|DOWN|LEFT|RIGHT)ARROW|KP_[A-Z0-9_]+)\z";
+    static string[] CfgKeys(string keys) => keys.Split(", ", StringSplitOptions.RemoveEmptyEntries);
+    HashSet<string> OwnCfgMenuKeys()
+    {
+        if (_cfgMenuKeys != null) return _cfgMenuKeys;
+        var checks = ReadCfgBindings();
+        _cfgMenuKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (checks.TryGetValue("_initial", out var initial)) _cfgMenuKeys.UnionWith(CfgKeys(initial.menu));
+        return _cfgMenuKeys;
+    }
+
+    static string CfgStatus(CfgBindingCheck? check, HashSet<string> current)
+    {
+        if (check == null || check.status == "unknown") return "unknown";
+        if (!string.IsNullOrEmpty(check.menu)) return "ok";
+        var removed = CfgKeys(check.removed);
+        return current.Except(removed, StringComparer.OrdinalIgnoreCase).Any() ? "ok" : "repair";
+    }
+
     void ConfigsMenu(CCSPlayerController p) => ConfigsMenu(p, 0);
 
     void ConfigsMenu(CCSPlayerController p, int page)
@@ -732,7 +752,7 @@ public partial class FakeMimic
         {
             var auto = c.StartsWith("auto/", StringComparison.Ordinal);
             checks.TryGetValue(c, out var check);
-            var state = check?.status ?? "";
+            var state = CfgStatus(check, OwnCfgMenuKeys());
             var marker = state == "repair" || state == "unknown" || state == ""
                 ? (auto && check?.autoSkipped == true ? "cfg-auto-held" : "cfg-check")
                 : (auto ? "auto" : "cfg");
@@ -758,19 +778,21 @@ public partial class FakeMimic
 
     void ReviewOwnCfg(CCSPlayerController player, string cfg, int page, CfgBindingCheck? check)
     {
-        if (check?.status == "ok")
+        var current = OwnCfgMenuKeys();
+        var status = CfgStatus(check, current);
+        if (status == "ok" && check != null)
         {
-            RunOwnCfg(player, cfg, page, false);
+            RunOwnCfg(player, cfg, page, false, check);
             return;
         }
         var recoveryFile = Path.Combine(OwnCfgDir, "__fd_recover", cfg + ".cfg");
-        if (check?.status == "repair" && File.Exists(recoveryFile) &&
-            System.Text.RegularExpressions.Regex.IsMatch(check.recovery, @"\A[A-Za-z0-9.,/\[\]\x60-]+\z"))
+        if (status == "repair" && check != null && File.Exists(recoveryFile) &&
+            System.Text.RegularExpressions.Regex.IsMatch(check.recovery, CfgKey, System.Text.RegularExpressions.RegexOptions.IgnoreCase))
         {
             var confirm = new List<MenuItem> {
                 new($"CFG может убрать доступ к меню: {check.removed}.", _ => { }) { Kind = ApiRowKind.Info },
                 new($"Запустить и назначить меню на {check.recovery} на эту сессию",
-                    pl => RunOwnCfg(pl, cfg, page, true)),
+                    pl => RunOwnCfg(pl, cfg, page, true, check)),
                 new("Отмена", pl => ConfigsMenu(pl, page)),
             };
             ShowPaged(player, "Конфликт клавиш", confirm, 0,
@@ -787,11 +809,15 @@ public partial class FakeMimic
             (pl, _) => ConfigsMenu(pl, page), pl => ConfigsMenu(pl, page));
     }
 
-    void RunOwnCfg(CCSPlayerController player, string cfg, int page, bool recover)
+    void RunOwnCfg(CCSPlayerController player, string cfg, int page, bool recover, CfgBindingCheck check)
     {
         string path = recover ? $"__fd_recover/{cfg}" : cfg;
         if (!File.Exists(Path.Combine(OwnCfgDir, path + ".cfg"))) return;
         Server.ExecuteCommand($"exec fdc/{path}");
+        var current = OwnCfgMenuKeys();
+        current.ExceptWith(CfgKeys(check.removed));
+        current.UnionWith(CfgKeys(check.menu));
+        if (recover) current.Add(check.recovery);
         Say(player, $"config '{cfg}' run (unfake puts your binds back)");
         ConfigsMenu(player, page);
     }

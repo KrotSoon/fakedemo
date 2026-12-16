@@ -261,6 +261,7 @@ public partial class FakeMimic : BasePlugin
         RegisterListener<Listeners.OnMapStart>(_ =>
         {
             CancelAssignments(removeSpawn: false);
+            _cfgMenuKeys = null;
             _category = "default";
             _recPage = 0;
             _undo = null;

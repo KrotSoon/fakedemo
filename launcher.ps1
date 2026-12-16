@@ -1510,6 +1510,12 @@ function Start-KeyCapture($button) {
 function Set-Key($b, [string]$key) {
   $script:capture = $null
   if ($key -match '^[1-9]$') { (El "KyMsg").Text = "1–9 выбирают пункты меню H: возьми другую клавишу"; Fill-Keys; return }
+  if (($b.Cmd -eq "fm_menu" -and -not $key) -or
+      ($b.Cmd -ne "fm_menu" -and $key -and @($script:binds | Where-Object { $_.Cmd -eq "fm_menu" -and $_.Key -eq $key }).Count)) {
+    (El "KyMsg").Text = "Сначала назначь другую клавишу для меню FakeDemo"
+    Fill-Keys
+    return
+  }
   $msg = if ($key) { "$($b.Text): $(Key-Label $key)" } else { "$($b.Text): без клавиши" }
   foreach ($o in $script:binds | Where-Object { $key -and $_.Key -eq $key -and $_.Cmd -ne $b.Cmd }) {
     $o.Key = ""

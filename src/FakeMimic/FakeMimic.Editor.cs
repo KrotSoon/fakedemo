@@ -32,10 +32,14 @@ public partial class FakeMimic
         var e = EditsOf(name);
         var team = AssignedTeamIndex(name);
         var equipment = new List<string>();
-        var duration = DurationTicks(PathOf(name), equipment);
+        var path = PathOf(name);
+        var duration = DurationTicks(path, equipment);
+        string? identity;
+        try { identity = File.GetLastWriteTimeUtc(path).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+        catch (IOException) { identity = null; }
         var replay = _replays.FirstOrDefault(r => r.Name == name && r.Running);
         int? cursor = replay?.Bot is { IsValid: true } && _bc != null ? replay.StartOffset + Math.Max(0, Cursor(replay)) : null;
-        return new { name, team, offset = e.OffsetTicks, die = e.DieAtEnd,
+        return new { name, identity, team, offset = e.OffsetTicks, die = e.DieAtEnd,
             duration, equipment, cursor, model = ModelName(e.Model),
             portrait = Portrait(e.Model == "" ? DefaultPortrait : e.Model, team == 1 ? 3 : 2) };
     }
