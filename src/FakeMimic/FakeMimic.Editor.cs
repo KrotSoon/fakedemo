@@ -1,5 +1,8 @@
 using CounterStrikeSharp.API.Core;
 using FakeMimicApi;
+using BotControllerApi;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace FakeMimic;
 
@@ -12,17 +15,39 @@ public partial class FakeMimic
         {
             using var r = new BinaryReader(File.OpenRead(path));
             var magic = r.ReadString();
-            if (magic == "FMR2") r.BaseStream.Position += 12;
+            var tickSize = Unsafe.SizeOf<ReplayTick>();
+            var fileTickSize = tickSize;
+            if (magic == "FMR2")
+            {
+                fileTickSize = r.ReadInt32();
+                r.BaseStream.Position += 8;
+            }
             else if (magic != "FMR1") return 0;
             r.ReadInt32();
             var count = r.ReadInt32();
             if (count is < 0 or > 1024) return 0;
+            var start = equipment.Count;
+            bool ambiguous = false, explicitM4A1S = false;
             for (var i = 0; i < count; ++i)
             {
-                var item = SplitItem(PlaybackWeapon(r.ReadString(), primary, pistol));
-                if (!plainWeaponsOnly || item.Sub == null) equipment.Add(item.Base);
+                var name = r.ReadString();
+                if (name == "weapon_m4a1") ambiguous = true;
+                if (name == "weapon_m4a1_silencer") explicitM4A1S = true;
+                if (!plainWeaponsOnly || SplitItem(name).Sub == null) equipment.Add(name);
             }
-            return Math.Max(0, r.ReadInt32());
+            var duration = Math.Max(0, r.ReadInt32());
+            // Only inspect the first fixed-size tick, and only for the ambiguous legacy rifle.
+            int firstDef = 0;
+            if (duration > 0 && fileTickSize == tickSize && ambiguous &&
+                !explicitM4A1S && r.BaseStream.Length - r.BaseStream.Position >= tickSize)
+            {
+                Span<byte> first = stackalloc byte[tickSize];
+                r.BaseStream.ReadExactly(first);
+                firstDef = MemoryMarshal.Read<ReplayTick>(first).WeaponDefIndex;
+            }
+            for (int i = start; i < equipment.Count; ++i)
+                equipment[i] = SplitItem(PlaybackWeapon(Recording.LegacyStartingWeapon(equipment[i], firstDef), primary, pistol)).Base;
+            return duration;
         }
         catch (IOException) { return 0; }
     }

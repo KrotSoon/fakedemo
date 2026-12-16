@@ -138,8 +138,20 @@ public class Recording
                     rec.StartingAmmo[r.ReadString()] = new(r.ReadInt32(), r.ReadInt32());
             else break;   // a section of a newer FakeMimic
         }
+        // FMR written by older versions saved only DesignerName. For this verified pair the
+        // engine calls both rifles weapon_m4a1; the first tick still records the exact ID.
+        if (rec.Ticks.Length > 0 && rec.Ticks[0].WeaponDefIndex == 60 &&
+            !rec.Weapons.Contains("weapon_m4a1_silencer") && rec.Weapons.IndexOf("weapon_m4a1") is >= 0 and var rifle)
+        {
+            rec.Weapons[rifle] = LegacyStartingWeapon(rec.Weapons[rifle], 60);
+            if (rec.StartingAmmo.Remove("weapon_m4a1", out var ammo))
+                rec.StartingAmmo.TryAdd("weapon_m4a1_silencer", ammo);
+        }
         return rec;
     }
+
+    internal static string LegacyStartingWeapon(string item, int firstWeaponDef) =>
+        firstWeaponDef == 60 && item == "weapon_m4a1" ? "weapon_m4a1_silencer" : item;
 
     static SubtickMove[] ReadLegacySubticks(BinaryReader r)
     {
