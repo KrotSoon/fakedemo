@@ -737,7 +737,7 @@ public partial class FakeMimic
     [ConsoleCommand("fm_cfg_menu_changed", "Synchronize verified overlay menu assignments")]
     public void CmdCfgMenuChanged(CCSPlayerController? caller, CommandInfo cmd)
     {
-        if (caller != null && caller != LocalHuman()) return;
+        if (caller != null && (!caller.IsValid || caller.IsBot || caller.Slot != LocalHuman()?.Slot)) return;
         var list = cmd.ArgByIndex(1);
         if (string.IsNullOrEmpty(list) || list.Length > 256) return;
         var updates = new List<(string Key, bool On)>();
@@ -754,6 +754,7 @@ public partial class FakeMimic
         var current = OwnCfgMenuKeys();
         foreach (var (key, on) in updates)
             if (on) current.Add(key); else current.Remove(key);
+        Server.PrintToConsole("FD_CFG_BINDINGS_SYNC " + list);
     }
 
     static string CfgStatus(CfgBindingCheck? check, HashSet<string> current)
