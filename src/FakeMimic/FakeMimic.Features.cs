@@ -128,17 +128,25 @@ public partial class FakeMimic
         }
 
         var buys = src.Buys;
+        var grants = src.GunGrants;
         if (e.OffsetTicks < 0)
         {
             var skip = SkippedTicks(ticks.Length, e.OffsetTicks);
             buys = buys.Select(b => (Math.Max(0, b.Tick - skip), b.Item)).ToList();   // skipped ones at the start
+            if (grants != null)
+            {
+                // All skipped grants are available at the cut, but only the last item per slot.
+                grants = grants.TakeWhile(g => g.Tick <= skip).GroupBy(g => Pistols.Contains(g.Item))
+                    .Select(g => (0, g.Last().Item))
+                    .Concat(grants.SkipWhile(g => g.Tick <= skip).Select(g => (g.Tick - skip, g.Item))).ToList();
+            }
             (ticks, subs, commands) = From(ticks, subs, commands, skip);
         }
 
         // the history is one opaque block for the whole recording with the original angles: it cannot be cut
         // or turned, so a skipped start or a moved path plays with the bot's own spread
         var history = e.OffsetTicks < 0 || e.Moved ? Array.Empty<byte>() : src.History;
-        return new Recording { Team = src.Team, Weapons = src.Weapons, Ticks = ticks, Subs = subs, Commands = commands, Buys = buys, History = history };
+        return new Recording { Team = src.Team, Weapons = src.Weapons, Ticks = ticks, Subs = subs, Commands = commands, Buys = buys, GunGrants = grants, History = history };
     }
 
     // the ticks from `skip` on, together with their subtick moves and command frames

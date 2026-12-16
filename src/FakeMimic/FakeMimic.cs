@@ -47,6 +47,8 @@ public class Recording
     public ReplayCommandFrame[] Commands = Array.Empty<ReplayCommandFrame>();
     // what was bought while recording: the tick from the start and the item to give ("weapon_ak47")
     public List<(int Tick, string Item)> Buys = new();
+    // Null means the recording predates inventory tracking and needs the legacy active-weapon inference.
+    public List<(int Tick, string Item)>? GunGrants;
     // CS2-Bot-Controller's input history (0.8.0+, opaque bytes): each command's random seed, attack timing
     // and interpolation, so the bot's bullets spread like the player's and the server rewinds the others
     // the way the player saw them. Empty for older recordings: the bot then shoots with its own spread.
@@ -99,6 +101,13 @@ public class Recording
                 w.Write(ammo.Reserve);
             }
         }
+        // Keep this optional section last so older readers still load the original sections.
+        if (GunGrants is { } grants)
+        {
+            w.Write("GUNS");
+            w.Write(grants.Count);
+            foreach (var (tick, item) in grants) { w.Write(tick); w.Write(item); }
+        }
     }
 
     public static Recording Load(string path)
@@ -136,6 +145,23 @@ public class Recording
             else if (mark == AmmoMark)
                 for (int i = r.ReadInt32(); i > 0; i--)
                     rec.StartingAmmo[r.ReadString()] = new(r.ReadInt32(), r.ReadInt32());
+            else if (mark == "GUNS")
+            {
+                var count = r.ReadInt32();
+                if (count < 0 || count > (r.BaseStream.Length - r.BaseStream.Position) / 5)
+                    throw new InvalidDataException("Invalid gun acquisition count");
+                rec.GunGrants = new(count);
+                var previous = -1;
+                for (int i = 0; i < count; ++i)
+                {
+                    var tick = r.ReadInt32();
+                    var item = r.ReadString();
+                    if (tick < previous || tick < 0 || tick >= rec.Ticks.Length || !FakeMimic.IsTrackedGun(item))
+                        throw new InvalidDataException("Invalid gun acquisition");
+                    rec.GunGrants.Add((tick, item));
+                    previous = tick;
+                }
+            }
             else break;   // a section of a newer FakeMimic
         }
         // Older FMR saved only DesignerName. When the first tick proves the exact variant
@@ -216,7 +242,7 @@ class Replay
     public int ResumeFailures, ResumeAfterTick;
     public int WrongWeapon;   // ticks the bot has held another weapon than the recording
     public List<(int Tick, string Item)> Buys = new();   // of the prepared recording
-    public int NextBuy;
+    public int NextBuy, NextGunGrant;
     public bool Ended;        // played to the end since the last start
     public int Length;        // ticks of the prepared recording
     public int PrimaryWeapon, PistolWeapon;
@@ -373,6 +399,7 @@ public partial class FakeMimic : BasePlugin
         }
         PerfSpikes.Time("fm", "menu", () => { CheckOverlay(); WaitCapture(); ShowGiven(); });
         if (_bc == null) return;
+        if (_recGunGrants != null) CaptureGunGrants();
         if (_inOverlay && (_menu?.Main == true || _companion != null) && (Server.TickCount & 7) == 0)
         {
             var running = _replays.FirstOrDefault(r => r.Running && r.Bot is { IsValid: true });
@@ -414,6 +441,7 @@ public partial class FakeMimic : BasePlugin
                     PerfSpikes.Time("fm", $"bot buys {item}", () => Buy(r.Bot, item));
                 }
             }
+            PlayGunGrants(r);
             PerfSpikes.Time("fm", "bot weapon check", () => KeepWeapon(r, slot));
         }
         if (_loopRound != null) CheckLoopEnd();
@@ -462,7 +490,8 @@ public partial class FakeMimic : BasePlugin
         // from the ground. Given once, as a purchase; the next ticks select it
         if (weapon == null)
         {
-            if (r.WrongWeapon == WrongWeaponTicks && GunName(wanted) is { } name) Buy(r.Bot, name);
+            if (r.Prepared?.GunGrants == null && r.WrongWeapon == WrongWeaponTicks && GunName(wanted) is { } name)
+                Buy(r.Bot, name);
             return;
         }
         SelectItem(ws, weapon);
@@ -499,6 +528,7 @@ public partial class FakeMimic : BasePlugin
     {
         // by class: a mod weapon ("weapon_negev:minigun") holds its base class's definition in the ticks, and the
         // plain gun must not be bought over it
+        if (rec.GunGrants != null) return rec.Buys;
         var have = rec.Weapons.Select(w => SplitItem(w).Base).ToHashSet();
         var buys = rec.Buys.ToList();
         for (int i = 0, next = 0, last = -1; i < rec.Ticks.Length; i++)
@@ -585,6 +615,8 @@ public partial class FakeMimic : BasePlugin
     {
         if (_recName == null || _recBuys == null || ev.Userid != _recPlayer) return HookResult.Continue;
         var item = ev.Weapon.StartsWith("weapon_") || ev.Weapon.StartsWith("item_") ? ev.Weapon : "weapon_" + ev.Weapon;
+        // Inventory is authoritative for stock guns, including purchases that report only a shared class.
+        if (_recGunGrants != null && IsTrackedGun(item)) return HookResult.Continue;
         _recBuys.Add((Server.TickCount - _recStartTick, item));
         Server.PrintToConsole($"[FM] recorded purchase '{ev.Weapon}' -> {item} at tick {_recBuys[^1].Tick}");
         return HookResult.Continue;
@@ -705,6 +737,7 @@ public partial class FakeMimic : BasePlugin
         _recName = name;
         _recStartTick = Server.TickCount;
         _recBuys = new();
+        StartGunCapture(pawn);
         _api?.RaiseRecording(name, true);
         _recPlayer = p;
         return $"recording '{name}'...";
@@ -772,7 +805,7 @@ public partial class FakeMimic : BasePlugin
             {
                 Team = player.TeamNum, Weapons = _recWeapons ?? new(), Ticks = ticks, Subs = subs, Commands = commands,
                 StartingAmmo = _recStartingAmmo ?? new(),
-                Buys = _recBuys ?? new(), History = _bc.GetRecordedInputHistory(player.Slot), Health = _recHealth, Armor = _recArmor,
+                Buys = _recBuys ?? new(), GunGrants = _recGunGrants?.Where(g => g.Tick < ticks.Length).ToList(), History = _bc.GetRecordedInputHistory(player.Slot), Health = _recHealth, Armor = _recArmor,
             };
             using var tx = new StorageFiles();
             tx.StageWrite(PathOf(name), rec.WriteTo, replace: again);
@@ -798,6 +831,9 @@ public partial class FakeMimic : BasePlugin
             _recName = null;
             _recPlayer = null;
             _recBuys = null;
+            _recGunGrants = null;
+            _recGunHandles.Clear();
+            _nextGunHandles.Clear();
             EndOverwrite();
             _api?.RaiseRecording(name, false);
         }
@@ -1244,7 +1280,7 @@ public partial class FakeMimic : BasePlugin
             return;
         }
         if (rec.History.Length > 0 && !withHistory) Server.PrintToConsole($"[FM] '{r.Name}': input history not taken");
-        (r.WrongWeapon, r.NextBuy, r.Ended, r.Length) = (0, 0, false, rec.Ticks.Length);
+        (r.WrongWeapon, r.NextBuy, r.NextGunGrant, r.Ended, r.Length) = (0, 0, 0, false, rec.Ticks.Length);
         (r.Prepared, r.Map) = (rec, null);
     }
 
@@ -2694,8 +2730,11 @@ public partial class FakeMimic : BasePlugin
         {
             var o = p.PlayerPawn.Value?.AbsOrigin;
             var r = _replays.FirstOrDefault(x => x.Bot is { IsValid: true } b && b.EntityHandle.Raw == p.EntityHandle.Raw);
-            var wpn = p.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
-            cmd.ReplyToCommand($"[FM] {p.PlayerName} alive={p.PawnIsAlive} hp={p.PlayerPawn.Value?.Health} speed={p.PlayerPawn.Value?.AbsVelocity.Length2D():0} pos={o?.X:0},{o?.Y:0},{o?.Z:0} weapon={wpn?.DesignerName}:{wpn?.Clip1} col={p.PlayerPawn.Value?.Collision.CollisionGroup} def={wpn?.AttributeManager.Item.ItemDefinitionIndex}" +
+            var ws = p.PlayerPawn.Value?.WeaponServices;
+            var wpn = ws?.ActiveWeapon.Value;
+            var inventory = ws == null ? "" : string.Join(",", ws.MyWeapons.Select(h => h.Value)
+                .Where(w => w is { IsValid: true }).Select(w => w!.AttributeManager.Item.ItemDefinitionIndex));
+            cmd.ReplyToCommand($"[FM] {p.PlayerName} alive={p.PawnIsAlive} hp={p.PlayerPawn.Value?.Health} speed={p.PlayerPawn.Value?.AbsVelocity.Length2D():0} pos={o?.X:0},{o?.Y:0},{o?.Z:0} weapon={wpn?.DesignerName}:{wpn?.Clip1} col={p.PlayerPawn.Value?.Collision.CollisionGroup} def={wpn?.AttributeManager.Item.ItemDefinitionIndex} inv={inventory}" +
                                (r != null && _bc != null ? $" replay={r.Name} {(r.PausedAt >= 0 ? r.PausedAt : _bc.IsReplaying(p.Slot) ? Cursor(r) : -1)}/{r.Length}{(r.PausedAt >= 0 ? " paused" : "")}" : ""));
         }
     }
