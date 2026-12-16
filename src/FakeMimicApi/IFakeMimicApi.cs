@@ -39,8 +39,9 @@ public static class PerfSpikes
 
     // only while tools\perfwatch.ps1 runs (it keeps perf/on): a release does no timing at all. Looked at every 2 s
     static long _checkedAt = -1;
-    static bool _on;
-    public static bool Enabled
+    static string? _session;
+    public static bool Enabled => Session != null;
+    public static string? Session
     {
         get
         {
@@ -48,9 +49,19 @@ public static class PerfSpikes
             if (_checkedAt < 0 || now - _checkedAt > 2000)
             {
                 _checkedAt = now;
-                try { _on = File.Exists(Path.Combine(FakeDemoPaths.Perf, "on")); } catch (Exception) { _on = false; }
+                try
+                {
+                    var path = Path.Combine(FakeDemoPaths.Perf, "on");
+                    if (!File.Exists(path)) _session = null;
+                    else
+                    {
+                        var id = File.ReadAllText(path).Trim();
+                        _session = Guid.TryParseExact(id, "N", out var session) ? session.ToString("N") : "legacy";
+                    }
+                }
+                catch (Exception) { _session = null; }
             }
-            return _on;
+            return _session;
         }
     }
 
@@ -64,12 +75,12 @@ public static class PerfSpikes
 
     public static void Note(string plugin, string what, double ms)
     {
-        if (ms < SpikeMs || !Enabled) return;
+        if (ms < SpikeMs || Session is not { } session) return;
         try
         {
             var path = Path.Combine(FakeDemoPaths.Perf, "spikes.csv");
             var c = System.Globalization.CultureInfo.InvariantCulture;
-            File.AppendAllText(path, string.Format(c, "{0:HH:mm:ss.fff},{1},{2},{3:0.0}\n", DateTime.Now, plugin, what.Replace(',', ' '), ms));
+            File.AppendAllText(path, string.Format(c, "{0:O},{1},{2},{3},{4},{5:0.0}\n", DateTimeOffset.UtcNow, session, Environment.ProcessId, plugin, what.Replace(',', ' '), ms));
         }
         catch (Exception) { }
     }
@@ -89,23 +100,29 @@ public sealed class PerfLog
     long _second = -1;
 
     readonly string _header;
-    bool _started;
+    string? _session;
 
     public PerfLog(string name, string extraHeader, Func<string> extra)
     {
         _extra = extra;
         _path = Path.Combine(FakeDemoPaths.Perf, name + ".csv");
-        _header = "time,ms_avg,ms_max,ticks,slow_ticks,gap_max_ms," + extraHeader + "\n";
+        _header = "time,session,pid,ms_avg,ms_max,ticks,slow_ticks,gap_max_ms," + extraHeader + "\n";
     }
 
     public void Begin()
     {
-        if (!PerfSpikes.Enabled) { _started = false; _gap.Reset(); return; }
-        if (!_started)
+        var session = PerfSpikes.Session;
+        if (_session != session)
         {
-            _started = true;   // a new file each time perfwatch turns timing on
-            try { Directory.CreateDirectory(FakeDemoPaths.Perf); File.WriteAllText(_path, _header); } catch (Exception) { }
+            _session = session;
+            (_sum, _max, _ticks, _slow, _gapMax) = (0, 0, 0, 0, 0);
+            _second = -1;
+            _work.Reset();
+            _gap.Reset();
+            if (session != null)
+                try { Directory.CreateDirectory(FakeDemoPaths.Perf); File.WriteAllText(_path, _header); } catch (Exception) { }
         }
+        if (session == null) return;
         if (_gap.IsRunning)
         {
             var g = _gap.Elapsed.TotalMilliseconds;
@@ -118,16 +135,17 @@ public sealed class PerfLog
 
     public void End()
     {
-        if (!_started) return;
+        if (_session == null || !_work.IsRunning) return;
+        _work.Stop();
         var ms = _work.Elapsed.TotalMilliseconds;
         (_sum, _max, _ticks) = (_sum + ms, Math.Max(_max, ms), _ticks + 1);
-        var now = DateTime.Now;
-        var sec = now.Ticks / TimeSpan.TicksPerSecond;
+        var now = DateTimeOffset.UtcNow;
+        var sec = Environment.TickCount64 / 1000;
         if (_second < 0) _second = sec;
         if (sec == _second) return;
         _second = sec;
         var c = System.Globalization.CultureInfo.InvariantCulture;
-        var line = string.Format(c, "{0:HH:mm:ss},{1:0.00},{2:0.00},{3},{4},{5:0},{6}\n", now, _sum / Math.Max(1, _ticks), _max, _ticks, _slow, _gapMax, _extra());
+        var line = string.Format(c, "{0:O},{1},{2},{3:0.00},{4:0.00},{5},{6},{7:0},{8}\n", now, _session, Environment.ProcessId, _sum / Math.Max(1, _ticks), _max, _ticks, _slow, _gapMax, _extra());
         (_sum, _max, _ticks, _slow, _gapMax) = (0, 0, 0, 0, 0);
         try { File.AppendAllText(_path, line); } catch (Exception) { }
     }

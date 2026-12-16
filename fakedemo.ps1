@@ -151,7 +151,11 @@ function Read-Shared([string]$file) {
 }
 function Log-Lines { @((Read-Shared $LogFile) -split "\r?\n" | Where-Object { $_ }) }
 
+function Hide-NetconSecret([string]$text) {
+  $text -replace '(?im)(-netconpassword[ \t]+|^[ \t]*PASS[ \t]+)(?:"(?:\\.|[^"\\\r\n])*"|[^\s]+)', '$1[redacted]'
+}
 function Log([string]$m) {
+  $m = Hide-NetconSecret $m
   Write-Host $m
   New-Item -ItemType Directory -Force $Data | Out-Null
   Append-Shared $LogFile "$(Get-Date -Format 'HH:mm:ss') $m`r`n"
@@ -1944,16 +1948,30 @@ function Latest-Release {
 # the game console's logs, CounterStrikeSharp's logs (kept by Plugins-Off), versions, the newest CS2 crash dumps.
 # settings and exported text logs go without the netcon password. Returns the zip's path
 function Make-Report($s, [string]$destination = [Environment]::GetFolderPath("Desktop")) {
-  $tmp = Join-Path $env:TEMP ("fakedemo-report-" + [guid]::NewGuid().ToString("n"))
+  $id = [guid]::NewGuid().ToString("n")
+  $tempRoot = [IO.Path]::GetFullPath($env:TEMP)
+  $tmp = [IO.Path]::Combine($tempRoot, "fakedemo-report-$id")
+  $zip = Join-Path $destination "FakeDemo-report-$(Get-Date -Format 'yyyyMMdd-HHmmssfff')-$id.zip"
+  $partial = "$zip.partial"
+  $notes = @()
   New-Item -ItemType Directory -Force $tmp | Out-Null
   try {
     foreach ($f in "last.log", "netcon.log", "launcher-error.log", "latest_error.txt") {
       $p = Join-Path $Data $f; if (Test-Path $p) { Copy-Item $p $tmp }
     }
-    if (Test-Path $SettingsFile) {
-      $j = Get-Content $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($j.PSObject.Properties['NetconPassword']) { $j.NetconPassword = "" }
-      $j | ConvertTo-Json | Set-Content (Join-Path $tmp "settings.json") -Encoding UTF8
+    if (Test-Path -LiteralPath $SettingsFile) {
+      $j = try {
+        $parsed = Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($parsed -isnot [pscustomobject]) { throw 'not an object' }
+        $parsed
+      } catch {
+        $notes += 'settings.json skipped: unreadable or invalid'
+        $null
+      }
+      if ($j) {
+        if ($j.PSObject.Properties['NetconPassword']) { $j.NetconPassword = "" }
+        $j | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $tmp "settings.json") -Encoding UTF8
+      }
     }
     $logs = Join-Path $Data "logs"
     if (Test-Path $logs) { Copy-Item $logs (Join-Path $tmp "css_logs") -Recurse }
@@ -1975,19 +1993,25 @@ function Make-Report($s, [string]$destination = [Environment]::GetFolderPath("De
       $info += "crash dumps (3 days): $(@($dumps).Count)"
     }
     $info += @(Get-ChildItem (Join-Path $env:LOCALAPPDATA "CrashDumps") -Filter "cs2*.dmp" -ErrorAction SilentlyContinue | Where-Object LastWriteTime -gt (Get-Date).AddDays(-3) | ForEach-Object { "windows dump: $($_.Name) $($_.LastWriteTime) $([int]($_.Length / 1MB)) MB" })
-    Set-Content (Join-Path $tmp "info.txt") $info -Encoding UTF8
+    Set-Content (Join-Path $tmp "info.txt") ($info + $notes) -Encoding UTF8
     foreach ($file in Get-ChildItem -LiteralPath $tmp -File -Recurse | Where-Object Extension -in ".txt", ".log", ".csv", ".tsv", ".json") {
       $text = [IO.File]::ReadAllText($file.FullName)
       $safe = if ($s.NetconPassword) { $text.Replace($s.NetconPassword, "[redacted]") } else { $text }
-      $safe = $safe -replace '(?im)(-netconpassword[ \t]+|^[ \t]*PASS[ \t]+)(?:"(?:\\.|[^"\\\r\n])*"|[^\s]+)', '$1[redacted]'
+      $safe = Hide-NetconSecret $safe
       if ($safe -cne $text) { [IO.File]::WriteAllText($file.FullName, $safe) }
     }
-    $zip = Join-Path $destination "FakeDemo-report-$(Get-Date -Format 'yyyyMMdd-HHmm').zip"
-    if (Test-Path $zip) { Remove-Item $zip }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip, "Optimal", $false, [Text.Encoding]::UTF8)
+    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $partial, "Optimal", $false, [Text.Encoding]::UTF8)
+    [IO.File]::Move($partial, $zip)
     $zip
-  } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+  } finally {
+    if ([IO.File]::Exists($partial)) { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
+    $dir = Get-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    if ($dir -and $dir.FullName -eq $tmp -and $dir.Parent.FullName -eq $tempRoot.TrimEnd('\') -and
+        -not ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
 }
 
 function Report-Endpoint {

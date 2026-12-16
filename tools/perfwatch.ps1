@@ -19,7 +19,23 @@ function Perf-Counter([string]$cat, [string]$name, [string]$inst = "") {
   try { $c = New-Object Diagnostics.PerformanceCounter($cat, $name, $inst, $true); [void]$c.NextValue(); $c } catch { $null }
 }
 
-function Perf-Value($c) { if ($c) { try { return $c.NextValue() } catch { } } 0 }
+function Perf-Number($value) {
+  $number = 0.0
+  if ($null -ne $value -and [double]::TryParse([string]$value, [Globalization.NumberStyles]::Float,
+      [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -and
+      -not [double]::IsNaN($number) -and -not [double]::IsInfinity($number) -and $number -ge 0) { $number }
+}
+function Perf-Value($c) { if ($c) { try { $value = $c.NextValue(); if (-not [single]::IsNaN($value) -and -not [single]::IsInfinity($value) -and $value -ge 0) { $value } } catch { } } }
+
+function Perf-Recent([string]$file, [int]$limit, [datetimeoffset]$at, [string]$session, [int]$gamePid) {
+  $first = $at.AddSeconds(-$PerfWindow)
+  foreach ($row in @(Perf-Tail $file $limit)) {
+    if ($row.session -ne $session -or $row.pid -ne [string]$gamePid) { continue }
+    $stamp = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParseExact($row.time, 'O', [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::None, [ref]$stamp) -and $stamp -ge $first -and $stamp -le $at) { $row }
+  }
+}
 
 # the last $n data lines of a perf csv as objects (the plugins write theirs at the same time: read shared)
 function Perf-Tail([string]$file, [int]$n) {
@@ -32,21 +48,38 @@ function Perf-Tail([string]$file, [int]$n) {
 function Perf-Causes($sys, $fm, $wh, $spikes) {
   $c = @()
   # named stutters of the plugins (PerfSpikes): the worst kinds first
-  foreach ($g in @($spikes | Group-Object what | Sort-Object { ($_.Group | ForEach-Object { [double]::Parse($_.ms, [Globalization.CultureInfo]::InvariantCulture) } | Measure-Object -Maximum).Maximum } -Descending | Select-Object -First 3)) {
-    $max = ($g.Group | ForEach-Object { [double]::Parse($_.ms, [Globalization.CultureInfo]::InvariantCulture) } | Measure-Object -Maximum).Maximum
+  $validSpikes = @($spikes | Where-Object { $null -ne (Perf-Number $_.ms) })
+  foreach ($g in @($validSpikes | Group-Object what | Sort-Object {
+      ($_.Group | ForEach-Object { Perf-Number $_.ms } | Measure-Object -Maximum).Maximum
+    } -Descending | Select-Object -First 3)) {
+    $max = ($g.Group | ForEach-Object { Perf-Number $_.ms } | Measure-Object -Maximum).Maximum
     $who = if ($g.Group[0].plugin -eq "wh") { "Wallhack" } else { "FakeMimic" }
     $c += "рывок $($who): «$($g.Name)» до $([math]::Round($max)) мс (×$($g.Count))"
   }
-  $num = { param($rows, $col, $how) $v = @($rows | ForEach-Object { [double]::Parse($_.$col, [Globalization.CultureInfo]::InvariantCulture) }); if (-not $v.Count) { return 0 }; if ($how -eq "max") { ($v | Measure-Object -Maximum).Maximum } elseif ($how -eq "min") { ($v | Measure-Object -Minimum).Minimum } else { ($v | Measure-Object -Average).Average } }
+  $num = {
+    param($rows, $col, $how)
+    $v = @($rows | ForEach-Object { Perf-Number $_.$col })
+    if (-not $v.Count) { return }
+    switch ($how) {
+      "max" { ($v | Measure-Object -Maximum).Maximum }
+      "min" { ($v | Measure-Object -Minimum).Minimum }
+      default { ($v | Measure-Object -Average).Average }
+    }
+  }
   if ($sys.Count) {
     $last = $sys[-1]
     $free = & $num $sys "ram_free_mb" "min"; $commit = & $num $sys "commit_pct" "max"; $pages = & $num $sys "pages_sec" "avg"
-    if ($free -lt 1500 -or $commit -gt 85) { $c += "мало памяти: свободно $([math]::Round($free / 1024, 1)) ГБ, выделено $([int]$commit)%; больше всех держит $($last.top_mem -replace ':', ' ') ГБ" }
+    if (($null -ne $free -and $free -lt 1500) -or ($null -ne $commit -and $commit -gt 85)) {
+      $parts = @()
+      if ($null -ne $free) { $parts += "свободно $([math]::Round($free / 1024, 1)) ГБ" }
+      if ($null -ne $commit) { $parts += "выделено $([int]$commit)%" }
+      $c += "мало памяти: $($parts -join ', ')"
+    }
     if ($pages -gt 400) { $c += "подкачка с диска: $([int]$pages) страниц/с, это даёт рывки" }
     $cpu = & $num $sys "cpu_total" "max"
     if ($cpu -gt 90) { $c += "процессор загружен на $([int]$cpu)%" }
     $top = @($sys | ForEach-Object { $_.top_cpu } | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending)[0]
-    if ($top) { $n, $v = $top.Name -split ':'; if ([double]$v -gt 10) { $c += "$n грузит процессор на $([int][double]$v)%" } }
+    if ($top) { $n, $v = $top.Name -split ':'; if ((Perf-Number $v) -gt 10) { $c += "$n грузит процессор на $([int][double]$v)%" } }
     $gpu = & $num $sys "cs2_gpu" "max"
     if ($gpu -gt 95) { $c += "видеокарта загружена CS2 на $([int]$gpu)%" }
     $ov = & $num $sys "overlay_cpu" "max"
@@ -79,15 +112,15 @@ function Netcon-Once($s, [string[]]$lines) {
   } catch { } finally { $client.Dispose() }
 }
 
-function Perf-Lag($s, [string]$at) {
-  $sys = Perf-Tail (Join-Path $PerfDir "system.csv") $PerfWindow
-  $fm = Perf-Tail (Join-Path $PerfDir "fm.csv") $PerfWindow
-  $wh = Perf-Tail (Join-Path $PerfDir "wh.csv") $PerfWindow
-  $since = (Get-Date).AddSeconds(-$PerfWindow).ToString("HH:mm:ss")
-  $spikes = @(Perf-Tail (Join-Path $PerfDir "spikes.csv") 500 | Where-Object { $_.time -ge $since })
+function Perf-Lag($s, [string]$at, [string]$session, [int]$gamePid) {
+  $stamp = [datetimeoffset]::ParseExact($at, 'O', [Globalization.CultureInfo]::InvariantCulture)
+  $sys = @(Perf-Recent (Join-Path $PerfDir "system.csv") 100 $stamp $session $gamePid)
+  $fm = @(Perf-Recent (Join-Path $PerfDir "fm.csv") 100 $stamp $session $gamePid)
+  $wh = @(Perf-Recent (Join-Path $PerfDir "wh.csv") 100 $stamp $session $gamePid)
+  $spikes = @(Perf-Recent (Join-Path $PerfDir "spikes.csv") 500 $stamp $session $gamePid)
   $causes = @(Perf-Causes $sys $fm $wh $spikes)
-  $file = Join-Path $PerfDir ("lag_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".txt")
-  $text = @("lag marked at $at (F6), last $PerfWindow s", "", "likely causes:") + ($causes | ForEach-Object { "  - $_" }) +
+  $file = Join-Path $PerfDir ("lag_" + $stamp.ToUniversalTime().ToString("yyyyMMdd_HHmmssfff") + "_" + [guid]::NewGuid().ToString("n") + ".txt")
+  $text = @("lag marked at $at (F6), last $PerfWindow s, session $session, CS2 PID $gamePid", "", "correlated signals (not proof of a cause):") + ($causes | ForEach-Object { "  - $_" }) +
           @("", "system:", ($sys | Format-Table -AutoSize | Out-String -Width 300), "FakeMimic:", ($fm | Format-Table -AutoSize | Out-String -Width 300),
             "Wallhack:", ($wh | Format-Table -AutoSize | Out-String -Width 300), "stutters (4 ms and more):", ($spikes | Format-Table -AutoSize | Out-String -Width 300))
   [IO.File]::WriteAllText($file, ($text -join "`r`n"), (New-Object Text.UTF8Encoding $false))
@@ -99,51 +132,76 @@ function Perf-Lag($s, [string]$at) {
 }
 
 # runs until CS2 closes (instead of Wait-Process): a failure here only stops the watch
-function Watch-Perf($s) {
+function Watch-Perf($s, [string]$session, [int]$gamePid) {
   New-Item -ItemType Directory -Force $PerfDir | Out-Null
   $sysCsv = Join-Path $PerfDir "system.csv"; $marks = Join-Path $PerfDir "marks.txt"
-  [IO.File]::WriteAllText($sysCsv, "time,ram_free_mb,commit_pct,pages_sec,cpu_total,cs2_cpu,cs2_private_mb,cs2_gpu,overlay_cpu,top_cpu,top_mem`r`n")
+  [IO.File]::WriteAllText($sysCsv, "time,session,pid,ram_free_mb,commit_pct,pages_sec,cpu_total,cs2_cpu,cs2_private_mb,cs2_gpu,overlay_cpu,top_cpu,top_mem`r`n")
   $seen = @((Read-Shared $marks) -split "\r?\n" | Where-Object { $_ }).Count
   $free = Perf-Counter "Memory" "Available MBytes"; $commit = Perf-Counter "Memory" "% Committed Bytes In Use"
   $pages = Perf-Counter "Memory" "Pages/sec"; $cpu = Perf-Counter "Processor" "% Processor Time" "_Total"
   $gpu = @(); $gpuPid = 0; $gpuAt = [datetime]::MinValue
-  $cores = [Environment]::ProcessorCount; $prev = @{}; $t0 = Get-Date
-  $procCat = [Diagnostics.PerformanceCounterCategory]::new("Process")
+  $cores = [Environment]::ProcessorCount; $prev = @{}; $clock = [Diagnostics.Stopwatch]::StartNew(); $t0 = 0.0
+  $procCat = try { [Diagnostics.PerformanceCounterCategory]::new("Process") } catch { $null }
   $inv = [Globalization.CultureInfo]::InvariantCulture
-  while (Cs2-Running) {
+  while (Get-Process -Id $gamePid -ErrorAction SilentlyContinue) {
     Start-Sleep -Milliseconds 1000
-    $now = Get-Date; $dt = [math]::Max(0.1, ($now - $t0).TotalSeconds); $t0 = $now
+    $now = Get-Date; $sample = $clock.Elapsed.TotalSeconds; $dt = [math]::Max(0.1, $sample - $t0); $t0 = $sample
     # every process in one read of the Process counters (asking each process for its CPU time took 3 s:
     # Windows refuses the protected ones and each refusal is an exception)
-    $d = $procCat.ReadCategory(); $cpuRaw = $d["% Processor Time"]; $ids = $d["ID Process"]; $priv = $d["Private Bytes"]
-    $procs = foreach ($k in $cpuRaw.Keys) {
-      if ($k -eq "_Total" -or $k -eq "Idle") { continue }
-      $id = [int]$ids[$k].RawValue; $raw = [long]$cpuRaw[$k].RawValue
-      $cpuNow = if ($prev.ContainsKey($id)) { [math]::Max(0, ($raw - $prev[$id]) / 1e7 / $dt * 100 / $cores) } else { 0 }
-      $prev[$id] = $raw
-      [pscustomobject]@{ Name = ($k -replace '#\d+$', ''); Id = $id; Cpu = $cpuNow; Private = [long]$priv[$k].RawValue }
+    $rawProcesses = @(try {
+      if ($procCat) {
+        $d = $procCat.ReadCategory()
+        $cpuRaw = $d["% Processor Time"]; $ids = $d["ID Process"]; $priv = $d["Private Bytes"]
+        foreach ($k in $cpuRaw.Keys) {
+          if ($k -eq "_Total" -or $k -eq "Idle") { continue }
+          [pscustomobject]@{ Name=($k -replace '#\d+$', ''); Id=[int]$ids[$k].RawValue
+            Raw=[long]$cpuRaw[$k].RawValue; Private=[long]$priv[$k].RawValue }
+        }
+      }
+    } catch { $procCat = $null })
+    if (-not $rawProcesses.Count) {
+      # Counter names are localized. Fall back only to our two processes, not the entire machine.
+      $rawProcesses = @(foreach ($process in @(Get-Process -Id $gamePid -ErrorAction SilentlyContinue) +
+          @(Get-Process FakeDemoOverlay -ErrorAction SilentlyContinue)) {
+        try {
+          [pscustomobject]@{ Name=$process.ProcessName; Id=$process.Id
+            Raw=$process.TotalProcessorTime.Ticks; Private=$process.PrivateMemorySize64 }
+        } catch { }
+      })
     }
-    $cs2 = $procs | Where-Object Name -eq "cs2" | Select-Object -First 1
+    $next = @{}
+    $procs = foreach ($proc in $rawProcesses) {
+      $prior = $prev[$proc.Id]
+      $cpuNow = if ($null -ne $prior -and $proc.Raw -ge $prior) { ($proc.Raw - $prior) / 1e7 / $dt * 100 / $cores }
+      $next[$proc.Id] = $proc.Raw
+      [pscustomobject]@{ Name=$proc.Name; Id=$proc.Id; Cpu=$cpuNow; Private=$proc.Private }
+    }
+    $prev = $next
+    $cs2 = $procs | Where-Object { $_.Id -eq $gamePid -and $_.Name -eq "cs2" } | Select-Object -First 1
     if (-not $cs2) { continue }
     # cs2's 3D engine counters: instance names carry the pid, looked up again when cs2 changed or every 30 s
     if ($gpuPid -ne $cs2.Id -or ($now - $gpuAt).TotalSeconds -gt 30) {
       $gpuPid = $cs2.Id; $gpuAt = $now
       $gpu = @(try { [Diagnostics.PerformanceCounterCategory]::new("GPU Engine").GetInstanceNames() | Where-Object { $_ -like "pid_$($cs2.Id)_*engtype_3D" } | ForEach-Object { Perf-Counter "GPU Engine" "Utilization Percentage" $_ } | Where-Object { $_ } } catch { })
     }
-    $gpuNow = 0; foreach ($g in $gpu) { $gpuNow += Perf-Value $g }
-    $ov = ($procs | Where-Object Name -eq "FakeDemoOverlay" | Measure-Object Cpu -Sum).Sum
-    $topCpu = $procs | Where-Object Name -ne "cs2" | Sort-Object Cpu -Descending | Select-Object -First 1
+    $validGpu = @($gpu | ForEach-Object { Perf-Value $_ }); $gpuNow = if ($validGpu.Count) { ($validGpu | Measure-Object -Sum).Sum }
+    $ov = ($procs | Where-Object { $_.Name -eq "FakeDemoOverlay" -and $null -ne $_.Cpu } | Measure-Object Cpu -Sum).Sum
+    $topCpu = $procs | Where-Object { $_.Name -ne "cs2" -and $null -ne $_.Cpu } | Sort-Object Cpu -Descending | Select-Object -First 1
     $topMem = $procs | Where-Object Name -ne "cs2" | Sort-Object Private -Descending | Select-Object -First 1
-    $line = [string]::Format($inv, "{0:HH:mm:ss},{1:0},{2:0},{3:0},{4:0},{5:0},{6:0},{7:0},{8:0.0},{9},{10}",
-      $now, (Perf-Value $free), (Perf-Value $commit), (Perf-Value $pages), (Perf-Value $cpu), $cs2.Cpu,
-      $cs2.Private / 1MB, $gpuNow, [double]$ov,
+    $line = [string]::Format($inv, "{0:O},{1},{2},{3:0},{4:0},{5:0},{6:0},{7:0},{8:0},{9:0},{10:0.0},{11},{12}",
+      [datetimeoffset]::UtcNow, $session, $gamePid, (Perf-Value $free), (Perf-Value $commit), (Perf-Value $pages), (Perf-Value $cpu), $cs2.Cpu,
+      $cs2.Private / 1MB, $gpuNow, $ov,
       $(if ($topCpu) { "$($topCpu.Name -replace '[,:]', ''):$([int]$topCpu.Cpu)" } else { "" }),
       $(if ($topMem) { "$($topMem.Name -replace '[,:]', ''):$([math]::Round($topMem.Private / 1GB, 1).ToString($inv))" } else { "" }))
     Append-Shared $sysCsv "$line`r`n"
     $all = @((Read-Shared $marks) -split "\r?\n" | Where-Object { $_ })
     if ($all.Count -gt $seen) {
+      foreach ($line in $all[$seen..($all.Count - 1)]) {
+        $at, $id, $pidText = $line -split ',', 3
+        if ($id -ne $session -or $pidText -ne [string]$gamePid) { continue }
+        try { Perf-Lag $s $at $session $gamePid } catch { Log "WARNING lag check failed: $($_.Exception.Message)" }
+      }
       $seen = $all.Count
-      try { Perf-Lag $s $all[-1] } catch { Log "WARNING lag check failed: $($_.Exception.Message)" }
     }
   }
 }
@@ -153,23 +211,35 @@ function Watch-Perf($s) {
 if ($MyInvocation.InvocationName -ne '.') {
   $s = Load-Settings
   New-Item -ItemType Directory -Force $PerfDir | Out-Null
-  # Include work measured while the plugins load, before Watch-Perf starts sampling the system.
-  [IO.File]::WriteAllText((Join-Path $PerfDir "spikes.csv"), "time,plugin,what,ms`r`n")
   $on = Join-Path $PerfDir "on"
-  Set-Content $on "tools\perfwatch.ps1" -Encoding ASCII
+  $session = [guid]::NewGuid().ToString('n')
+  $lease = [IO.File]::Open($on, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
   try {
+    try {
+      [IO.File]::WriteAllText((Join-Path $PerfDir "spikes.csv"), "time,session,pid,plugin,what,ms`r`n")
+      $bytes = [Text.Encoding]::ASCII.GetBytes($session)
+      $lease.Write($bytes, 0, $bytes.Length)
+    } finally { $lease.Dispose() }
     Write-Host "waiting for CS2..."
     while (-not (Cs2-Running)) { Start-Sleep -Seconds 2 }
-    # the bind waits for the map: sent 5 s after the start, the console was not up yet and F6 stayed unbound.
-    # FakeMimic writes perf\fm.csv once it runs on a map with timing on
+    $game = @(Get-Process cs2 -ErrorAction SilentlyContinue)
+    if ($game.Count -ne 1) { throw 'Expected one CS2 process' }
+    $gamePid = $game[0].Id
     $fmCsv = Join-Path $PerfDir "fm.csv"
-    $t0 = Get-Date
-    while ((Cs2-Running) -and -not ((Test-Path $fmCsv) -and (Get-Item $fmCsv).LastWriteTime -gt $t0 -and (Get-Item $fmCsv).Length -gt 200)) { Start-Sleep -Seconds 2 }
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Process -Id $gamePid -ErrorAction SilentlyContinue) -and
+           -not @(Perf-Recent $fmCsv 4 ([datetimeoffset]::UtcNow) $session $gamePid).Count) {
+      if ((Get-Date) -ge $deadline) { throw 'FakeMimic did not produce timing for this process and session' }
+      Start-Sleep -Seconds 2
+    }
+    if (-not (Get-Process -Id $gamePid -ErrorAction SilentlyContinue)) { return }
     Netcon-Once $s @("bind F6 fm_lag", "fm_note `"perfwatch: F6 = отметить лаг`"")
     Write-Host "watching; F6 in game marks a lag. Ctrl+C or closing CS2 ends it"
-    Watch-Perf $s
+    Watch-Perf $s $session $gamePid
   } finally {
-    Remove-Item $on -ErrorAction SilentlyContinue
+    if ([IO.File]::Exists($on) -and [IO.File]::ReadAllText($on).Trim() -eq $session) {
+      Remove-Item -LiteralPath $on -ErrorAction SilentlyContinue
+    }
     Write-Host "perf watch ended: $PerfDir"
   }
 }

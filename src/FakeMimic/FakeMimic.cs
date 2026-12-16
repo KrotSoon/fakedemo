@@ -2613,7 +2613,9 @@ public partial class FakeMimic : BasePlugin
         try
         {
             Directory.CreateDirectory(FakeDemoPaths.Perf);
-            File.AppendAllText(Path.Combine(FakeDemoPaths.Perf, "marks.txt"), DateTime.Now.ToString("HH:mm:ss") + "\n");
+            if (PerfSpikes.Session is not { } session) return;
+            File.AppendAllText(Path.Combine(FakeDemoPaths.Perf, "marks.txt"),
+                $"{DateTimeOffset.UtcNow:O},{session},{Environment.ProcessId}\n");
         }
         catch (Exception e) { Server.PrintToConsole($"[FM] lag mark not written: {e.Message}"); return; }
         if ((caller ?? LocalHuman()) is { } p) Say(p, "lag marked, the launcher looks at the last 30 s...");
