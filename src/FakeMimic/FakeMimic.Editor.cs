@@ -6,7 +6,7 @@ namespace FakeMimic;
 public partial class FakeMimic
 {
     // Only the header is needed for the timeline. Never load replay histories on menu open.
-    static int DurationTicks(string path, List<string> equipment, bool plainWeaponsOnly = false)
+    static int DurationTicks(string path, List<string> equipment, bool plainWeaponsOnly = false, int primary = 0, int pistol = 0)
     {
         try
         {
@@ -19,7 +19,7 @@ public partial class FakeMimic
             if (count is < 0 or > 1024) return 0;
             for (var i = 0; i < count; ++i)
             {
-                var item = SplitItem(r.ReadString());
+                var item = SplitItem(PlaybackWeapon(r.ReadString(), primary, pistol));
                 if (!plainWeaponsOnly || item.Sub == null) equipment.Add(item.Base);
             }
             return Math.Max(0, r.ReadInt32());
@@ -33,7 +33,8 @@ public partial class FakeMimic
         var team = AssignedTeamIndex(name);
         var equipment = new List<string>();
         var path = PathOf(name);
-        var duration = DurationTicks(path, equipment);
+        var duration = DurationTicks(path, equipment, primary: ValidSlotReplacement(e.PrimaryReplacement, false),
+            pistol: ValidSlotReplacement(e.PistolReplacement, true));
         string? identity;
         try { identity = File.GetLastWriteTimeUtc(path).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture); }
         catch (IOException) { identity = null; }

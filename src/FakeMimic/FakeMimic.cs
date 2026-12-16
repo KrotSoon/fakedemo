@@ -463,11 +463,13 @@ public partial class FakeMimic : BasePlugin
     static int ValidSlotReplacement(int def, bool pistol) => GunName(def) is { } name &&
         (pistol ? Pistols.Contains(name) : Primary(name)) ? def : 0;
 
-    static string PlaybackWeapon(Replay r, string item)
+    static string PlaybackWeapon(Replay r, string item) => PlaybackWeapon(item, r.PrimaryWeapon, r.PistolWeapon);
+
+    static string PlaybackWeapon(string item, int primary, int pistol)
     {
         var (original, mod) = SplitItem(item);
         if (mod != null) return item;
-        var def = Pistols.Contains(original) ? r.PistolWeapon : Primary(original) ? r.PrimaryWeapon : 0;
+        var def = Pistols.Contains(original) ? pistol : Primary(original) ? primary : 0;
         return GunName(def) ?? item;
     }
 
@@ -2673,7 +2675,7 @@ public partial class FakeMimic : BasePlugin
             var o = p.PlayerPawn.Value?.AbsOrigin;
             var r = _replays.FirstOrDefault(x => x.Bot is { IsValid: true } b && b.EntityHandle.Raw == p.EntityHandle.Raw);
             var wpn = p.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
-            cmd.ReplyToCommand($"[FM] {p.PlayerName} alive={p.PawnIsAlive} hp={p.PlayerPawn.Value?.Health} speed={p.PlayerPawn.Value?.AbsVelocity.Length2D():0} pos={o?.X:0},{o?.Y:0},{o?.Z:0} weapon={wpn?.DesignerName}:{wpn?.Clip1} col={p.PlayerPawn.Value?.Collision.CollisionGroup}" +
+            cmd.ReplyToCommand($"[FM] {p.PlayerName} alive={p.PawnIsAlive} hp={p.PlayerPawn.Value?.Health} speed={p.PlayerPawn.Value?.AbsVelocity.Length2D():0} pos={o?.X:0},{o?.Y:0},{o?.Z:0} weapon={wpn?.DesignerName}:{wpn?.Clip1} col={p.PlayerPawn.Value?.Collision.CollisionGroup} def={wpn?.AttributeManager.Item.ItemDefinitionIndex}" +
                                (r != null && _bc != null ? $" replay={r.Name} {(r.PausedAt >= 0 ? r.PausedAt : _bc.IsReplaying(p.Slot) ? Cursor(r) : -1)}/{r.Length}{(r.PausedAt >= 0 ? " paused" : "")}" : ""));
         }
     }

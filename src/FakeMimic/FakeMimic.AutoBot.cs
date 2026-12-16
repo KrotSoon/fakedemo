@@ -150,14 +150,16 @@ public partial class FakeMimic
                         active.WeaponServices is not { } ws) return;
                     var def = r.Rec.Ticks[0].WeaponDefIndex;
                     var plain = GunName(def);
-                    string? expected = null;
+                    var expected = (int)def;
                     if (plain != null && !r.Rec.Weapons.Any(item => SplitItem(item) is var parts &&
                         parts.Base == plain && parts.Sub != null))
-                        expected = PlaybackWeapon(r, plain);
+                    {
+                        var replacement = Pistols.Contains(plain) ? r.PistolWeapon : Primary(plain) ? r.PrimaryWeapon : 0;
+                        if (replacement > 0) expected = replacement;
+                    }
                     var knife = (def is 42 or 59) || _knives.Any(item => item.Def == def);
                     var weapon = ws.MyWeapons.Select(h => h.Value).FirstOrDefault(w => w is { IsValid: true } &&
-                        (expected != null ? w.DesignerName == expected :
-                            w.AttributeManager.Item.ItemDefinitionIndex == def || (knife && IsKnife(w.DesignerName))));
+                        (w.AttributeManager.Item.ItemDefinitionIndex == expected || (knife && IsKnife(w.DesignerName))));
                     if (weapon != null && ws.ActiveWeapon.Value?.Handle != weapon.Handle) SelectItem(ws, weapon);
                 });
             });

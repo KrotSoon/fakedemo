@@ -132,8 +132,12 @@ public partial class FakeMimic
         return i < 0 ? (item, null) : (item[..i], item[(i + 1)..]);
     }
 
+    // Stock weapon identity follows its econ definition, not an engine class or a display label.
+    static string StockWeaponName(CBasePlayerWeapon w) =>
+        GunName(w.AttributeManager.Item.ItemDefinitionIndex) ?? w.DesignerName;
+
     string ItemOf(CBasePlayerWeapon w) =>
-        _modOf.TryGetValue(w.EntityHandle.Raw, out var m) && w.DesignerName == m.Base ? $"{m.Base}:{m.Name}" : w.DesignerName;
+        _modOf.TryGetValue(w.EntityHandle.Raw, out var m) && w.DesignerName == m.Base ? $"{m.Base}:{m.Name}" : StockWeaponName(w);
 
     // gives an item of a recording; 0 when the game did not
     nint GiveItem(CCSPlayerController p, string item)

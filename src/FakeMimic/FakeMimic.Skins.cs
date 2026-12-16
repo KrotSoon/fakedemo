@@ -385,7 +385,7 @@ public partial class FakeMimic
     {
         var ws = p.PlayerPawn.Value?.WeaponServices;
         var active = ws?.ActiveWeapon.Value?.Handle == weapon.Handle;
-        var name = IsKnife(weapon.DesignerName) ? (p.TeamNum == 3 ? "weapon_knife" : "weapon_knife_t") : weapon.DesignerName;
+        var name = IsKnife(weapon.DesignerName) ? (p.TeamNum == 3 ? "weapon_knife" : "weapon_knife_t") : StockWeaponName(weapon);
         var clip = weapon.Clip1;
         weapon.Remove();
         var given = p.GiveNamedItem(name);
@@ -496,6 +496,7 @@ public partial class FakeMimic
                 else e.PistolReplacement = next.Def;
                 e.Save(EditsPathOf(rec));
                 Reload(rec);
+                RefreshScene(p);
             }
             if (held is { IsValid: true } && owner is { IsValid: true } &&
                 (rec == null || !_replays.Any(r => r.Name == rec && r.Running)))
@@ -504,13 +505,16 @@ public partial class FakeMimic
                 var ammo = held.ReserveAmmo[0];
                 var active = owner.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value?.Handle == held.Handle;
                 var pawn = owner.PlayerPawn.Value?.Handle;
+                var menu = _menu;
+                bool SamePawn() => owner.IsValid && owner.PawnIsAlive && owner.PlayerPawn.Value?.Handle == pawn;
                 held.Remove();
                 Server.NextFrame(() =>
                 {
-                    if (!owner.IsValid || owner.PlayerPawn.Value?.Handle != pawn || !owner.PawnIsAlive) return;
+                    if (!SamePawn()) return;
                     var given = GiveItem(owner, next.Weapon);
                     if (given == 0) given = GiveItem(owner, old.Weapon);
-                    if (given != 0 && new CBasePlayerWeapon(given) is { IsValid: true } weapon)
+                    var weapon = given != 0 ? new CBasePlayerWeapon(given) : null;
+                    if (weapon is { IsValid: true })
                     {
                         var limit = weapon.As<CCSWeaponBase>().VData?.MaxClip1 ?? clip;
                         weapon.Clip1 = limit > 0 ? Math.Min(clip, limit) : clip;
@@ -518,8 +522,28 @@ public partial class FakeMimic
                         Utilities.SetStateChanged(weapon, "CBasePlayerWeapon", "m_iClip1");
                         Utilities.SetStateChanged(weapon, "CBasePlayerWeapon", "m_pReserveAmmo");
                     }
-                    if (active) owner.ExecuteClientCommand("slot" + slot);
+                    // GiveNamedItem may return before the weapon appears in MyWeapons. Render the
+                    // actual inventory, not the snapshot taken before the replacement was issued.
+                    void Complete(int frames)
+                    {
+                        if (!SamePawn()) return;
+                        var ws = owner.PlayerPawn.Value?.WeaponServices;
+                        var attached = weapon is { IsValid: true } && ws != null &&
+                            ws.MyWeapons.Any(h => h.Value is { IsValid: true } w && w.Handle == weapon.Handle);
+                        if (!attached && frames > 0) { Server.NextFrame(() => Complete(frames - 1)); return; }
+                        if (attached && active)
+                        {
+                            if (owner.IsBot) SelectItem(ws!, weapon!);
+                            else owner.ExecuteClientCommand("slot" + slot);
+                        }
+                        if (!p.IsValid || _menu != menu) return; // don't reopen a window the user left
+                        var actual = attached ? _guns.Find(x => x.Def == weapon!.AttributeManager.Item.ItemDefinitionIndex) : null;
+                        if (actual?.Def != next.Def) Say(p, $"Could not equip {next.Name}");
+                        SkinsMenu(p, rec, actual ?? old, modernBack);
+                    }
+                    Server.NextFrame(() => Complete(6));
                 });
+                return;
             }
         }
         SkinsMenu(p, rec, next, modernBack);
