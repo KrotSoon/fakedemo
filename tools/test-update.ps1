@@ -123,6 +123,7 @@ try {
   while(-not (Test-Path $syncFile) -and (Get-Date) -lt $end){Start-Sleep -Milliseconds 100}
   Assert (Test-Path $syncFile) 'mutex fixture did not start'
   Fails {Update} 'already running'
+  Fails {Play (Default-Settings)} 'another Play session is in progress'
   OldFilesStillPresent
 } finally { Stop-Job $job; Remove-Job $job }
 $result=[ordered]@{exactAsset=$true;duplicateRejected=$true;shaMismatchPreserved=$true;incompletePreserved=$true;wrongVersionPreserved=$true;writeFailureRollback=$true;interruptionRecovery=$true;validUpdatePreservesUserFiles=$true;parallelBlocked=$true;fixtureUpdateMs=[int]$sw.Elapsed.TotalMilliseconds}

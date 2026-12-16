@@ -1750,6 +1750,25 @@ function Wait-ForGameExit {
   }
 }
 function Play($s) {
+  $gate = Update-Lock
+  $held = $false
+  try {
+    try { $held = $gate.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+    if (-not $held) { throw 'an update or another Play session is in progress' }
+    $work = Join-Path $Here '.fakedemo-update'
+    if (Test-Path -LiteralPath $work) {
+      if (((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+          -not (Read-UpdateJournal $work).Committed) {
+        throw 'unfinished update; run update again with CS2 closed to recover the previous files'
+      }
+    }
+    Invoke-PlaySession $s
+  } finally {
+    if ($held) { $gate.ReleaseMutex() }
+    $gate.Dispose()
+  }
+}
+function Invoke-PlaySession($s) {
   Need-Closed
   $csgo = Csgo $s
   $null = Custom-CfgState $csgo
@@ -2115,8 +2134,10 @@ function Update {
           (Get-Content -LiteralPath $marker -Raw) -cne 'FakeDemo-owned update workspace v1') {
         throw 'unrecognized update workspace; it was kept untouched'
       }
+      $recovery = Read-UpdateJournal $work
       Repair-Update $work
       Clear-UpdateWork $work
+      if ($recovery -and -not $recovery.Committed) { Log "previous interrupted update rolled back" }
     }
     $r = Latest-Release
     $installed = (Get-Content -LiteralPath (Join-Path $Here 'VERSION') -Raw).Trim()

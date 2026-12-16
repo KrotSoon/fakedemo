@@ -77,10 +77,12 @@ $light = New-Package "FakeDemo-$ver.zip"
 $full = New-Package "FakeDemo-$ver-full.zip" -Full
 $checks = @(foreach ($a in $light,$full) { "$( (Get-FileHash -LiteralPath $a).Hash.ToLowerInvariant() )  $(Split-Path -Leaf $a)" })
 [IO.File]::WriteAllLines((Join-Path $OutputDir 'SHA256SUMS.txt'),[string[]]$checks,[Text.Encoding]::ASCII)
-$csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+$sdk = (dotnet --version).Trim()
+$dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+$csc = Join-Path (Split-Path -Parent $dotnet) "sdk/$sdk/Roslyn/bincore/csc.dll"
 $provenance = [ordered]@{
   schema=1; git=$head; version=$ver; dotnet=(dotnet --version); powershell=$PSVersionTable.PSVersion.ToString();
-  frameworkCompilerHash=(Get-FileHash -LiteralPath $csc).Hash; inputs=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'package-files.txt')).Hash;
+  launcherCompilerHash=(Get-FileHash -LiteralPath $csc).Hash; launcherAutomationHash=(Get-FileHash -LiteralPath ([PSObject].Assembly.Location)).Hash; frameworkReferencePackage='microsoft.netframework.referenceassemblies.net48/1.0.3'; inputs=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'package-files.txt')).Hash;
   pinnedDependencies=@($deps.items | Select-Object file,sha256); files=$products; archives=$checks;
 }
 [IO.File]::WriteAllText((Join-Path $OutputDir 'build-provenance.json'),(ConvertTo-Json -Depth 6 $provenance))
