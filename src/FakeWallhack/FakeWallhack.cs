@@ -103,7 +103,7 @@ public class FakeWallhack : BasePlugin
             if (++_tick % 8 == 0) PerfSpikes.Time("wh", "outlines", Sync);
             // Do not batch prop spawning for all respawned bots in one server tick.
             if (_outlineWork.Count > 0) PerfSpikes.Time("wh", "outline build", BuildOneOutline);
-            if (_tick % 32 == 0) PerfSpikes.Time("wh", "paths", SyncPaths);
+            if (_paths && _tick % 32 == 0) PerfSpikes.Time("wh", "paths", SyncPaths);
             if (_tick % 2 == 0) PerfSpikes.Time("wh", "path progress", Progress);
             if (_tick % 2 == 0) PerfSpikes.Time("wh", "outline fade", Fade);
             PerfSpikes.Time("wh", "radar", Spot);
@@ -437,14 +437,19 @@ public class FakeWallhack : BasePlugin
     // twice a second: redrawn only when the assignments, their edits, the filter or the path settings change
     void SyncPaths()
     {
-        var shown = new List<ApiReplay>();
-        if (_paths && _fm != null)
+        // Turning paths off still removes their entities immediately via the toggle.
+        // Idle ticks must not enumerate players or format a cache key for disabled paths.
+        if (!_paths || _fm is not { } mimic)
         {
-            var human = Human();
-            foreach (var r in _fm.Replays)
-                if (Utilities.GetPlayerFromSlot(r.BotSlot) is { IsValid: true } bot && Picked(bot, human) && r.Path.Count > 1)
-                    shown.Add(r);
+            if (_beams.Count > 0 || _pending.Count > 0 || _drawn.Count > 0) ClearBeams();
+            _beamsKey = "";
+            return;
         }
+        var shown = new List<ApiReplay>();
+        var human = Human();
+        foreach (var r in mimic.Replays)
+            if (Utilities.GetPlayerFromSlot(r.BotSlot) is { IsValid: true } bot && Picked(bot, human) && r.Path.Count > 1)
+                shown.Add(r);
         var key = string.Join("|", shown.Select(r => $"{r.Name}:{r.BotSlot}:{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(r.Path)}"))
             + $"#{_palette}{_pathColor}{_width}{_style}#{_custom}:{_tRgb}:{_ctRgb}#"
             + string.Join(",", FakeDemoPlayers.All().Where(p => p is { IsValid: true, IsBot: true }).Select(p => p.Slot));   // a bot joined: colours move
