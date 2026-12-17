@@ -115,6 +115,8 @@ class OverlayForm : Form
     bool _editingKey, _editingText;
     bool _popup;
     Form? _picker;
+    FactionPreviewWindow? _faction;
+    Rectangle _factionRow;
     KeyBindings? _keys;
     FileSystemWatcher? _keyWatcher;
     Native.KeyboardHook? _keyboard;
@@ -144,7 +146,9 @@ class OverlayForm : Form
 
     void FollowGame()
     {
-        if ((_main ?? this)._picker != null) return;
+        if (_faction?.Visible == true && (!Visible || !_popup || !_factionRow.Contains(Cursor.Position)))
+            HideFaction();
+        if ((_main ?? this)._picker != null) { HideFaction(); return; }
         var fg = Native.GetForegroundWindow();
         var root = _main ?? this;
         if (_main == null && _audioLease && fg != Handle && fg != _side?.Handle &&
@@ -159,7 +163,7 @@ class OverlayForm : Form
                 if (_blur && !_previewSizing) Native.ShowWindow(_glass.Handle, Native.SW_SHOWNOACTIVATE);
                 Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
             }
-            else { Hide(); _glass.Hide(); }
+            else { HideFaction(); Hide(); _glass.Hide(); }
         }
         if (_main == null && gameHasFocus) RepairWindowOrder(fg);
     }
@@ -438,6 +442,7 @@ class OverlayForm : Form
 
     void Dismiss()
     {
+        HideFaction();
         if (_module == "settings") _main?.CancelScalePreview();
         else if (_main == null) _scalePreviewActive = false;
         foreach (var p in _panels.Values) p.Dismiss();
@@ -574,6 +579,40 @@ class OverlayForm : Form
         GiveBackKeyboard();
     }
 
+    void HideFaction()
+    {
+        if (_faction?.Visible == true) _faction.Hide();
+    }
+
+    void ShowFaction(string json)
+    {
+        if (!_open || !Visible || !_popup || _portraits == null || json.Length > 16000) return;
+        try
+        {
+            var data = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 16000, RecursionLimit = 12 }
+                .Deserialize<FactionPreview>(json);
+            if (data == null || data.cards == null || data.cards.Length is < 1 or > 96 ||
+                data.capacity < data.cards.Length || data.capacity > 96 || data.title == null || data.title.Length > 100 ||
+                new[] { data.x, data.y, data.w, data.h }.Any(n => double.IsNaN(n) || Math.Abs(n) > 16000) ||
+                data.w < 1 || data.h < 1 ||
+                data.cards.Any(c => c == null || c.name == null || c.name.Length > 100 || c.portrait == null ||
+                    !Regex.IsMatch(c.portrait, @"\A[a-zA-Z0-9_-]{0,80}\z")))
+            { HideFaction(); return; }
+            var dpi = DeviceDpi / 96.0;
+            var row = _web.RectangleToScreen(new Rectangle((int)Math.Floor(data.x * dpi), (int)Math.Floor(data.y * dpi),
+                (int)Math.Ceiling(data.w * dpi), (int)Math.Ceiling(data.h * dpi)));
+            _factionRow = Rectangle.Intersect(row, MenuBounds);
+            if (!_factionRow.Contains(Cursor.Position)) { HideFaction(); return; }
+            var root = _main ?? this;
+            var occupied = root._panels.Values.Cast<OverlayForm?>().Concat(new[] { root, root._side })
+                .Where(f => f != null && f._open && f.Visible).Select(f => f!.MenuBounds).ToArray();
+            _faction ??= new FactionPreviewWindow();
+            _faction.Open(this, MenuBounds, occupied, data, _portraits);
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
+        { HideFaction(); }
+    }
+
     async void FromPage(string msg)
     {
         if (msg == "keys")
@@ -641,7 +680,13 @@ class OverlayForm : Form
             FitGlass();
             if (_open && _blur && Visible) Native.ShowWindow(_glass.Handle, Native.SW_SHOWNOACTIVATE);
         }
-        else if (msg == "popup" || msg == "dismissPopup") _popup = msg == "popup";
+        else if (msg == "popup" || msg == "dismissPopup")
+        {
+            _popup = msg == "popup";
+            if (!_popup) HideFaction();
+        }
+        else if (msg == "factionHide") HideFaction();
+        else if (msg.StartsWith("factionShow ", StringComparison.Ordinal)) ShowFaction(msg.Substring(12));
         else if (msg == "eyedropper" && _open) BeginInvoke((Action)PickColor);
         else if (msg == "resize") _resizeOrigin = MenuAt;
         else if (msg == "resized") { _resizeOrigin = null; ReportPosition(); }
@@ -786,6 +831,7 @@ class OverlayForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         if (_keyboardHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_keyboardHook);
+        _faction?.Dispose();
         _drag.Dispose();
         _focus.Dispose();
         _side?.Close();
