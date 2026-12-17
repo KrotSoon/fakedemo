@@ -54,6 +54,7 @@ public partial class FakeMimic
         var items = new List<MenuItem>
         {
             AutoBotRow() with { Choose = (pl, i) => { SetAutoBot(i); RecordingOptions(pl); } },
+            CopySkinsRow(RecordingOptions),
             new("Сторона бота для следующих записей", _ => { })
             {
                 Kind = ApiRowKind.Choice, Options = new[] { "Как записано", "T", "CT" },

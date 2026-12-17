@@ -1390,7 +1390,9 @@ function desktopPanel(m,root) {
           const img=el("img","Picture");img.src=`https://fm.portraits/${look.portrait}.png?2`;b.prepend(img);
           if(!st.catalog)root.append(strip(b));
         }
-        else if(r.kind==="Choice")overview.append(toggle("Копировать новым ботам",!!r.sel,v=>ui("row",i,+v)));
+        else if(r.t==="Копировать мои скины новым ботам"&&r.kind==="Toggle")
+          root.append(toggle(r.t,r.on,()=>ui("row",i)));
+        else if(r.kind==="Choice")overview.append(label(r.t,dropdown(r.opts,r.sel,j=>ui("row",i,j))));
         else overview.append(tool(({"Copy look":"Копировать скины","Paste look":"Вставить скины","Agent ›":"Модель ›","Reset all":"Сбросить всё"})[r.t]||r.t,()=>ui("row",i),r.accent?"Danger Tiny":"Tiny"));
       }
       if(!st.catalog){

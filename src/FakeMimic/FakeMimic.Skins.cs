@@ -273,6 +273,24 @@ public partial class FakeMimic
     // standard ones. Kept in skins_bots.txt ("0" = off)
     static string CopyPath => Path.Combine(FakeDemoPaths.Root, "skins_bots.txt");
     bool _copySkins = true;
+    const string CopySkinsLabel = "Копировать мои скины новым ботам";
+
+    MenuItem CopySkinsRow(Action<CCSPlayerController> show) => new(CopySkinsLabel, p =>
+    {
+        var enabled = !_copySkins;
+        try
+        {
+            StorageFiles.Write(CopyPath, stream => stream.Write(enabled ? "1"u8 : "0"u8));
+            _copySkins = enabled;
+            Say(p, enabled ? "Новые мувменты получат твои скины" : "Новые мувменты будут без копии твоих скинов");
+        }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex))
+        {
+            Logger.LogWarning(ex, "Could not save copy-skins preference");
+            Say(p, "Не удалось сохранить настройку копирования скинов");
+        }
+        show(p);
+    }) { Kind = ApiRowKind.Toggle, On = _copySkins, Value = "Только новые мувменты" };
 
     // StopRec: the bot of the saved recording wears what you wore while recording it
     string RememberSkins(string rec)
@@ -610,20 +628,12 @@ public partial class FakeMimic
         });
         items.Add(new("Knife ›", pl => KnifeMenu(pl, rec)) { Value = set.Knife == 0 ? "default" : KnifeName(set) });
         items.Add(new("Gloves ›", pl => GloveMenu(pl, rec)) { Value = set.Gloves == 0 ? "default" : GlovesName(set) });
+        var playerOnly = new List<MenuItem>(2);
         if (rec == null)
         {
-            items.Add(new("Agent ›", AgentMenu) { Value = TeamKey(p) is { Length: > 0 } tk && AgentOf(tk) is { Length: > 0 } am ? ModelName(am) : "default" });
-            items.Add(new("Bots get my skins", _ => { })
-            {
-                Kind = ApiRowKind.Choice, Options = new[] { "Off", "On" }, Selected = _copySkins ? 1 : 0, Value = "new movements",
-                Choose = (pl, i) =>
-                {
-                    _copySkins = i == 1;
-                    try { Directory.CreateDirectory(FakeDemoPaths.Root); File.WriteAllText(CopyPath, _copySkins ? "1" : "0"); } catch { }
-                    Say(pl, _copySkins ? "a new movement's bot wears your skins (weapons, knife, gloves)" : "a new movement's bot wears the standard skins");
-                    SkinsMenu(pl, rec);
-                },
-            });
+            playerOnly.Add(new("Agent ›", AgentMenu) { Value = TeamKey(p) is { Length: > 0 } tk && AgentOf(tk) is { Length: > 0 } am ? ModelName(am) : "default" });
+            playerOnly.Add(CopySkinsRow(pl => SkinsMenu(pl, null, selected, modernBack)));
+            items.AddRange(playerOnly);
         }
         items.Add(new("Reset all", pl =>
         {
@@ -715,7 +725,7 @@ public partial class FakeMimic
                 if (!glove) desktop.Add(StatRow(knife ? set.KnifeStat : set.StatOf(item.Def), (pl, c) =>
                     Apply(pl, s => { if (knife) s.KnifeStat = c; else if (c < 0) s.GunStat.Remove(item.Def); else s.GunStat[item.Def] = c; })));
             }
-            if (rec == null) desktop.AddRange(items.TakeLast(3).Take(2));
+            if (rec == null) desktop.AddRange(playerOnly);
             else desktop.Add(new("Agent ›", pl => ModelCatalog(pl, rec)));
             desktop.Add(new("Copy look", pl => { _appearance = Load(rec).ForBot(); Say(pl, "Appearance copied"); Again(pl); }));
             if (_appearance != null) desktop.Add(new("Paste look", pl => {
