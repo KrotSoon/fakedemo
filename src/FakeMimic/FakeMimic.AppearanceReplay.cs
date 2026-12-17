@@ -96,27 +96,70 @@ public partial class FakeMimic
             if (look.Stat >= 0) set.GunStat[def] = look.Stat;
             else set.GunStat.Remove(def);
         }
-        // Keep the entity (clip, reserve, active slot, and grant/drop ordering).
-        // If a weapon isn't owned yet, the grant path and spawn listener use the set above.
         if (bot.PlayerPawn.Value?.WeaponServices is not { } ws) return;
-        foreach (var handle in ws.MyWeapons)
+        // A live client's held model can cache the old material even when the server's
+        // econ fields have changed. Recreate only the matching stock weapon, as the
+        // live skin menu does. Take a snapshot before replacing items in the inventory.
+        var held = ws.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true }).ToArray();
+        foreach (var weapon in held)
         {
-            if (handle.Value is not { IsValid: true } weapon ||
-                _modOf.ContainsKey(weapon.EntityHandle.Raw)) continue;
-            var item = weapon.AttributeManager.Item;
-            if (!changes.TryGetValue(item.ItemDefinitionIndex, out var look)) continue;
-            item.EntityQuality = 0;
-            PaintWeapon(weapon, look.Paint, look.Paint == 0 ? NewWear : look.Wear,
-                bot.SteamID, look.Paint == 0 ? -1 : look.Stat);
-            if (look.Paint == 0)
-            {
-                item.NetworkedDynamicAttributes.Attributes.RemoveAll();
-                item.AttributeList.Attributes.RemoveAll();
-            }
-            Utilities.SetStateChanged(weapon, "CEconEntity", "m_AttributeManager");
-            Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackPaintKit");
-            Utilities.SetStateChanged(weapon, "CEconEntity", "m_flFallbackWear");
-            Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackStatTrak");
+            if (weapon is not { IsValid: true } || _modOf.ContainsKey(weapon.EntityHandle.Raw) ||
+                !changes.TryGetValue(weapon.AttributeManager.Item.ItemDefinitionIndex, out var look)) continue;
+            if (weapon.FallbackPaintKit == look.Paint && (look.Paint == 0 ||
+                (weapon.FallbackWear == look.Wear && weapon.FallbackStatTrak == look.Stat))) continue;
+            RefreshReplayGun(bot, ws, weapon, look);
         }
+    }
+
+    void RefreshReplayGun(CCSPlayerController bot, CPlayer_WeaponServices ws, CBasePlayerWeapon original,
+        (int Paint, float Wear, int Stat) look)
+    {
+        if (bot.PlayerPawn.Value is not { IsValid: true } pawn ||
+            original.OwnerEntity.Value?.Handle != pawn.Handle) return;
+        var name = StockWeaponName(original);
+        var active = ws.ActiveWeapon.Value?.Handle == original.Handle;
+        var clip = original.Clip1;
+        var reserve = original.ReserveAmmo[0];
+        var primary = original.NextPrimaryAttackTick;
+        var secondary = original.NextSecondaryAttackTick;
+        var pawnHandle = pawn.Handle;
+        original.Remove(); // cosmetic refresh: never generate a world drop
+        var handle = GiveItem(bot, name);
+        if (handle == 0) return;
+        var fresh = new CBasePlayerWeapon(handle);
+        if (!fresh.IsValid) return;
+        var raw = fresh.EntityHandle.Raw;
+        if (look.Paint > 0) DressOwnedReplayGrant(bot, fresh, new(look.Paint, look.Wear, look.Stat));
+        fresh.Clip1 = clip;
+        fresh.ReserveAmmo[0] = reserve;
+        Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_iClip1");
+        Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_pReserveAmmo");
+
+        void RestoreAttackTicks()
+        {
+            fresh.NextPrimaryAttackTick = Math.Max(Server.TickCount, primary);
+            fresh.NextSecondaryAttackTick = Math.Max(Server.TickCount, secondary);
+            Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_nNextPrimaryAttackTick");
+            Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_nNextSecondaryAttackTick");
+        }
+
+        if (active && fresh.OwnerEntity.Value?.Handle == pawnHandle)
+        {
+            if (ws.ActiveWeapon.Value?.Handle != handle) SelectItem(ws, fresh);
+            RestoreAttackTicks();
+        }
+        else if (active)
+        {
+            // The grant may not appear in MyWeapons until the next tick.
+            Server.NextFrame(() =>
+            {
+                if (!bot.IsValid || !bot.PawnIsAlive || bot.PlayerPawn.Value is not { IsValid: true } now ||
+                    now.Handle != pawnHandle || !fresh.IsValid || fresh.EntityHandle.Raw != raw ||
+                    fresh.OwnerEntity.Value?.Handle != pawnHandle || now.WeaponServices is not { } live) return;
+                // Don't override a recorded switch to a different weapon in the meantime.
+                if (live.ActiveWeapon.Value?.Handle == handle) RestoreAttackTicks();
+            });
+        }
+        else RestoreAttackTicks();
     }
 }
