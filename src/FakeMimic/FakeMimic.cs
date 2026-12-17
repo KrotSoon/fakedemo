@@ -652,10 +652,10 @@ public partial class FakeMimic : BasePlugin
         // a mod one the next frame: removed things go only at its end, and a grenade of the same class given
         // in the same frame was refused (as in the Mod weapons menu)
         if (sub != null) { Server.NextFrame(() => { if (bot.IsValid) Hide(bot, GiveItem(bot, item)); }); return; }
-        Hide(bot, GiveItem(bot, item));
+        Hide(bot, GiveItem(bot, item), dressStock: IsTrackedGun(bas));
     }
 
-    void Hide(CCSPlayerController bot, nint given)
+    void Hide(CCSPlayerController bot, nint given, bool dressStock = false)
     {
         if (given == 0) return;
         // it still reaches the inventory a tick later: invisible until it is in the bot's weapons
@@ -664,14 +664,15 @@ public partial class FakeMimic : BasePlugin
         weapon.Render = System.Drawing.Color.FromArgb(0, weapon.Render);
         Utilities.SetStateChanged(weapon, "CBaseModelEntity", "m_nRenderMode");
         Utilities.SetStateChanged(weapon, "CBaseModelEntity", "m_clrRender");
-        _hiddenGiven.Add(new HiddenGiven(bot, weapon, Server.TickCount));
+        _hiddenGiven.Add(new HiddenGiven(bot, weapon, Server.TickCount, dressStock));
     }
 
-    class HiddenGiven(CCSPlayerController bot, CBasePlayerWeapon weapon, int tick)
+    class HiddenGiven(CCSPlayerController bot, CBasePlayerWeapon weapon, int tick, bool dressStock)
     {
         public CCSPlayerController Bot = bot;
         public CBasePlayerWeapon Weapon = weapon;
         public int Tick = tick, Owned = -1;
+        public bool DressStock = dressStock;
     }
 
     readonly List<HiddenGiven> _hiddenGiven = new();
@@ -684,7 +685,10 @@ public partial class FakeMimic : BasePlugin
         {
             if (!h.Weapon.IsValid) return true;
             if (h.Owned < 0 && h.Bot.IsValid && h.Bot.PlayerPawn.Value?.WeaponServices?.MyWeapons.Any(w => w.Value?.Handle == h.Weapon.Handle) == true)
+            {
                 h.Owned = Server.TickCount;
+                if (h.DressStock) DressOwnedReplayGrant(h.Bot, h.Weapon);
+            }
             var ready = h.Owned >= 0 && Server.TickCount - h.Owned >= ShowGivenAfterTicks;
             if (!ready && Server.TickCount - h.Tick < HiddenGivenMaxTicks) return false;
             h.Weapon.RenderMode = RenderMode_t.kRenderNormal;

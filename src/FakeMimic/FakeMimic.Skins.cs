@@ -338,6 +338,26 @@ public partial class FakeMimic
         }
     }
 
+    // A replay grant can spend its spawn update ownerless. Use the same item's first confirmed
+    // ownership, before it becomes visible. Never attach a bot's skin to an unclaimed world item.
+    void DressOwnedReplayGrant(CCSPlayerController bot, CBasePlayerWeapon weapon)
+    {
+        var item = weapon.AttributeManager.Item;
+        if (SetOf(bot) is not { } set || !set.Guns.TryGetValue(item.ItemDefinitionIndex, out var paint))
+            return;
+        var def = item.ItemDefinitionIndex;
+        if (weapon.FallbackPaintKit == paint && weapon.FallbackWear == set.WearOf(def)
+            && weapon.FallbackStatTrak == set.StatOf(def)
+            && item.NetworkedDynamicAttributes.Attributes.Count > 0) return;
+
+        DressWeapon(bot, weapon);
+        // The entity may already have been sent to the client while it waited for ownership.
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_AttributeManager");
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackPaintKit");
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_flFallbackWear");
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackStatTrak");
+    }
+
     // StatTrak counts: a kill with the gun or knife in hand that has one adds 1 on the weapon at once (the
     // attribute is networked, the counter on the model follows). Yours is saved; a bot's starts each run from
     // its recording's number, so every take shows the same
