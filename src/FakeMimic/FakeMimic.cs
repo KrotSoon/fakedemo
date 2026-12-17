@@ -49,6 +49,10 @@ public class Recording
     public List<(int Tick, string Item)> Buys = new();
     // Null means the recording predates inventory tracking and needs the legacy active-weapon inference.
     public List<(int Tick, string Item)>? GunGrants;
+    public List<(int Tick, string Item)>? GunDrops;
+    public readonly record struct GrantFinish(int Paint, float Wear, int Stat);
+    public Dictionary<int, GrantFinish> GrantFinishes = new();
+    public List<(int Tick, string Change)> SkinChanges = new();
     // CS2-Bot-Controller's input history (0.8.0+, opaque bytes): each command's random seed, attack timing
     // and interpolation, so the bot's bullets spread like the player's and the server rewinds the others
     // the way the player saw them. Empty for older recordings: the bot then shoots with its own spread.
@@ -101,12 +105,33 @@ public class Recording
                 w.Write(ammo.Reserve);
             }
         }
-        // Keep this optional section last so older readers still load the original sections.
+        // Keep newer optional sections after the original sections.
         if (GunGrants is { } grants)
         {
             w.Write("GUNS");
             w.Write(grants.Count);
             foreach (var (tick, item) in grants) { w.Write(tick); w.Write(item); }
+        }
+        if (GunDrops is { Count: > 0 } drops)
+        {
+            w.Write("DRPS");
+            w.Write(drops.Count);
+            foreach (var (tick, item) in drops) { w.Write(tick); w.Write(item); }
+        }
+        if (GrantFinishes.Count > 0)
+        {
+            w.Write("GSKN");
+            w.Write(GrantFinishes.Count);
+            foreach (var (index, finish) in GrantFinishes)
+            {
+                w.Write(index); w.Write(finish.Paint); w.Write(finish.Wear); w.Write(finish.Stat);
+            }
+        }
+        if (SkinChanges.Count > 0)
+        {
+            w.Write("SKIN");
+            w.Write(SkinChanges.Count);
+            foreach (var (tick, change) in SkinChanges) { w.Write(tick); w.Write(change); }
         }
     }
 
@@ -160,6 +185,54 @@ public class Recording
                         throw new InvalidDataException("Invalid gun acquisition");
                     rec.GunGrants.Add((tick, item));
                     previous = tick;
+                }
+            }
+            else if (mark == "SKIN")
+            {
+                var count = r.ReadInt32();
+                if (count < 0 || count > (r.BaseStream.Length - r.BaseStream.Position) / 5)
+                    throw new InvalidDataException("Invalid skin change count");
+                var previous = -1;
+                for (int i = 0; i < count; ++i)
+                {
+                    var tick = r.ReadInt32();
+                    var change = r.ReadString();
+                    if (tick < previous || tick < 0 || tick >= rec.Ticks.Length || !FakeMimic.TryReadGunSkinChange(change, out _, out _))
+                        throw new InvalidDataException("Invalid skin change");
+                    rec.SkinChanges.Add((tick, change));
+                    previous = tick;
+                }
+            }
+            else if (mark == "DRPS")
+            {
+                var count = r.ReadInt32();
+                if (count < 0 || count > (r.BaseStream.Length - r.BaseStream.Position) / 5)
+                    throw new InvalidDataException("Invalid gun drop count");
+                rec.GunDrops = new(count);
+                var previous = -1;
+                for (int i = 0; i < count; ++i)
+                {
+                    var tick = r.ReadInt32();
+                    var item = r.ReadString();
+                    if (tick < previous || tick < 0 || tick >= rec.Ticks.Length || !FakeMimic.IsTrackedGun(item))
+                        throw new InvalidDataException("Invalid gun drop");
+                    rec.GunDrops.Add((tick, item));
+                    previous = tick;
+                }
+            }
+            else if (mark == "GSKN")
+            {
+                var count = r.ReadInt32();
+                if (count < 0 || count > (r.BaseStream.Length - r.BaseStream.Position) / 16 || count > (rec.GunGrants?.Count ?? 0))
+                    throw new InvalidDataException("Invalid gun skin count");
+                for (int i = 0; i < count; ++i)
+                {
+                    var grantIndex = r.ReadInt32();
+                    var finish = new GrantFinish(r.ReadInt32(), r.ReadSingle(), r.ReadInt32());
+                    if (grantIndex < 0 || grantIndex >= rec.GunGrants!.Count || finish.Paint <= 0 ||
+                        !float.IsFinite(finish.Wear) || finish.Wear < 0 || finish.Wear > 1 || finish.Stat < -1 ||
+                        !rec.GrantFinishes.TryAdd(grantIndex, finish))
+                        throw new InvalidDataException("Invalid gun skin");
                 }
             }
             else break;   // a section of a newer FakeMimic
@@ -242,8 +315,10 @@ class Replay
     public int ResumeFailures, ResumeAfterTick;
     public int WrongWeapon;   // ticks the bot has held another weapon than the recording
     public List<(int Tick, string Item)> Buys = new();   // of the prepared recording
-    public int NextBuy, NextGunGrant;
+    public int NextBuy, NextGunGrant, NextGunDrop;
+    public int NextSkinChange;
     public bool Ended;        // played to the end since the last start
+    public bool DiedThisPass; // a death can end a loop pass without completing the recording
     public int Length;        // ticks of the prepared recording
     public int PrimaryWeapon, PistolWeapon;
     public HashSet<string>? ModWeaponBases;
@@ -441,6 +516,8 @@ public partial class FakeMimic : BasePlugin
                     PerfSpikes.Time("fm", $"bot buys {item}", () => Buy(r.Bot, item));
                 }
             }
+            PlayGunDrops(r);
+            PlayGunSkinChanges(r);
             PlayGunGrants(r);
             PerfSpikes.Time("fm", "bot weapon check", () => KeepWeapon(r, slot));
         }
@@ -637,7 +714,7 @@ public partial class FakeMimic : BasePlugin
         return HookResult.Continue;
     }
 
-    void Buy(CCSPlayerController bot, string item)
+    void Buy(CCSPlayerController bot, string item, Recording.GrantFinish? finish = null)
     {
         if (bot.PlayerPawn.Value?.WeaponServices is not { } ws) return;
         var (bas, sub) = SplitItem(item);
@@ -647,15 +724,16 @@ public partial class FakeMimic : BasePlugin
         // removed at once: RemoveItemByDesignerName took 7 ticks, and meanwhile the new weapon lay on the
         // ground (hanging in the air in front of the bot, "[F] swap to AWP" for the player near it) until the
         // slot was free
-        foreach (var held in ws.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true } && Same(w.DesignerName)).ToList())
+        foreach (var held in ws.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true }
+            && w.OwnerEntity.Value is { IsValid: true } && Same(w.DesignerName)).ToList())
             held!.Remove();
         // a mod one the next frame: removed things go only at its end, and a grenade of the same class given
         // in the same frame was refused (as in the Mod weapons menu)
         if (sub != null) { Server.NextFrame(() => { if (bot.IsValid) Hide(bot, GiveItem(bot, item)); }); return; }
-        Hide(bot, GiveItem(bot, item), dressStock: IsTrackedGun(bas));
+        Hide(bot, GiveItem(bot, item), dressStock: IsTrackedGun(bas), finish: finish);
     }
 
-    void Hide(CCSPlayerController bot, nint given, bool dressStock = false)
+    void Hide(CCSPlayerController bot, nint given, bool dressStock = false, Recording.GrantFinish? finish = null)
     {
         if (given == 0) return;
         // it still reaches the inventory a tick later: invisible until it is in the bot's weapons
@@ -664,15 +742,16 @@ public partial class FakeMimic : BasePlugin
         weapon.Render = System.Drawing.Color.FromArgb(0, weapon.Render);
         Utilities.SetStateChanged(weapon, "CBaseModelEntity", "m_nRenderMode");
         Utilities.SetStateChanged(weapon, "CBaseModelEntity", "m_clrRender");
-        _hiddenGiven.Add(new HiddenGiven(bot, weapon, Server.TickCount, dressStock));
+        _hiddenGiven.Add(new HiddenGiven(bot, weapon, Server.TickCount, dressStock, finish));
     }
 
-    class HiddenGiven(CCSPlayerController bot, CBasePlayerWeapon weapon, int tick, bool dressStock)
+    class HiddenGiven(CCSPlayerController bot, CBasePlayerWeapon weapon, int tick, bool dressStock, Recording.GrantFinish? finish)
     {
         public CCSPlayerController Bot = bot;
         public CBasePlayerWeapon Weapon = weapon;
         public int Tick = tick, Owned = -1;
         public bool DressStock = dressStock;
+        public Recording.GrantFinish? Finish = finish;
     }
 
     readonly List<HiddenGiven> _hiddenGiven = new();
@@ -687,7 +766,7 @@ public partial class FakeMimic : BasePlugin
             if (h.Owned < 0 && h.Bot.IsValid && h.Bot.PlayerPawn.Value?.WeaponServices?.MyWeapons.Any(w => w.Value?.Handle == h.Weapon.Handle) == true)
             {
                 h.Owned = Server.TickCount;
-                if (h.DressStock) DressOwnedReplayGrant(h.Bot, h.Weapon);
+                if (h.DressStock) DressOwnedReplayGrant(h.Bot, h.Weapon, h.Finish);
             }
             var ready = h.Owned >= 0 && Server.TickCount - h.Owned >= ShowGivenAfterTicks;
             if (!ready && Server.TickCount - h.Tick < HiddenGivenMaxTicks) return false;
@@ -742,6 +821,7 @@ public partial class FakeMimic : BasePlugin
         _recStartTick = Server.TickCount;
         _recBuys = new();
         StartGunCapture(pawn);
+        StartGunSkinCapture();
         _api?.RaiseRecording(name, true);
         _recPlayer = p;
         return $"recording '{name}'...";
@@ -809,6 +889,9 @@ public partial class FakeMimic : BasePlugin
             {
                 Team = player.TeamNum, Weapons = _recWeapons ?? new(), Ticks = ticks, Subs = subs, Commands = commands,
                 StartingAmmo = _recStartingAmmo ?? new(),
+                GunDrops = _recGunDrops?.Where(g => g.Tick < ticks.Length).ToList(),
+                GrantFinishes = _recGrantFinishes.Where(x => _recGunGrants![x.Key].Tick < ticks.Length).ToDictionary(),
+                SkinChanges = _copySkins ? _recSkinChanges.Where(x => x.Tick < ticks.Length).ToList() : new(),
                 Buys = _recBuys ?? new(), GunGrants = _recGunGrants?.Where(g => g.Tick < ticks.Length).ToList(), History = _bc.GetRecordedInputHistory(player.Slot), Health = _recHealth, Armor = _recArmor,
             };
             using var tx = new StorageFiles();
@@ -835,9 +918,7 @@ public partial class FakeMimic : BasePlugin
             _recName = null;
             _recPlayer = null;
             _recBuys = null;
-            _recGunGrants = null;
-            _recGunHandles.Clear();
-            _nextGunHandles.Clear();
+            ClearGunCapture();
             EndOverwrite();
             _api?.RaiseRecording(name, false);
         }
@@ -869,6 +950,7 @@ public partial class FakeMimic : BasePlugin
         {
             _recName = null;
             _recPlayer = null;
+        ClearGunCapture();
             _recBuys = null;
             EndOverwrite();
             _api?.RaiseRecording(name, false);
@@ -1040,7 +1122,7 @@ public partial class FakeMimic : BasePlugin
 
     // ---------------- playing: once or in a loop ----------------
     // A setting of the start, not of a movement: in a loop every bot starts again together, after the
-    // longest movement (with its timing offset) has ended and LoopPause has passed. Takes and recording
+    // last active movement has ended or its bot has died, and LoopPause has passed. Takes and recording
     // over the bots always run once (Go). Kept in Documents\FakeDemo\bots.txt.
     const float LoopPause = 1f;
     bool _loop;
@@ -1088,10 +1170,10 @@ public partial class FakeMimic : BasePlugin
         { _loopRound = null; _looping = false; return; }
         if (round.Bots.Any(r => r.Bot is { IsValid: true } && (r.Running || r.WaitingToStart))) return;
         _loopRound = null;
-        if (round.Bots.Any(r => !r.Ended || r.Bot is not { IsValid: true } || !_replays.Contains(r)))
+        if (round.Bots.Any(r => (!r.Ended && !r.DiedThisPass) || r.Bot is not { IsValid: true } || !_replays.Contains(r)))
         {
             _looping = false;
-            Server.PrintToConsole("[FM] loop stopped: a bot did not finish its recording");
+            Server.PrintToConsole("[FM] loop stopped: a bot was removed or its replay failed");
             if (round.Preview) _api?.RaiseBotsStopped();
             return;
         }
@@ -1172,7 +1254,7 @@ public partial class FakeMimic : BasePlugin
             _botsPreparingModels.Add(slot);
             bc.StopReplay(slot);
             bc.Lock(slot, LockKind.All);
-            r.Running = r.WaitingToStart = r.Ended = false;
+            r.Running = r.WaitingToStart = r.Ended = r.DiedThisPass = false;
             r.Prepared = null;
             (r.PausedAt, r.BrakeTo) = (-1, -1);
         }
@@ -1192,6 +1274,7 @@ public partial class FakeMimic : BasePlugin
                     {
                         if (r.Bot is not { IsValid: true } bot) continue;
                         bot.Respawn();
+                        r.DiedThisPass = false; // ignore deaths of the previous pawn during staggered setup
                         bc.Lock(bot.Slot, LockKind.All);
                     }
                 });
@@ -1227,7 +1310,8 @@ public partial class FakeMimic : BasePlugin
             _starting = false;
             foreach (var r in replays)
             {
-                if (r.Prepared == null || r.Bot is not { IsValid: true } bot || bot.PlayerPawn.Value is not { IsValid: true } pawn) continue;
+                if (r.DiedThisPass || r.Prepared == null || r.Bot is not { IsValid: true, PawnIsAlive: true } bot ||
+                    bot.PlayerPawn.Value is not { IsValid: true } pawn) continue;
                 // the weapons were given a moment ago and are still being drawn: a shot in the first second was lost
                 foreach (var h in pawn.WeaponServices?.MyWeapons.ToList() ?? new())
                 {
@@ -1242,7 +1326,7 @@ public partial class FakeMimic : BasePlugin
                 {
                     if (gen != _loopGen) return;
                     r.WaitingToStart = false;
-                    if (!bot.IsValid || !_replays.Contains(r)) return;
+                    if (r.DiedThisPass || bot is not { IsValid: true, PawnIsAlive: true } || !_replays.Contains(r)) return;
                     _bc.Unlock(bot.Slot, LockKind.All);
                     r.Running = _bc.StartReplay(bot.Slot);
                     if (!r.Running)
@@ -1285,7 +1369,9 @@ public partial class FakeMimic : BasePlugin
         }
         if (rec.History.Length > 0 && !withHistory) Server.PrintToConsole($"[FM] '{r.Name}': input history not taken");
         (r.WrongWeapon, r.NextBuy, r.NextGunGrant, r.Ended, r.Length) = (0, 0, 0, false, rec.Ticks.Length);
+        r.NextGunDrop = 0;
         (r.Prepared, r.Map) = (rec, null);
+        r.NextSkinChange = 0;
     }
 
     void EquipBots(Replay[] group)

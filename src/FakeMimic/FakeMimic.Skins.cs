@@ -295,7 +295,7 @@ public partial class FakeMimic
     // StopRec: the bot of the saved recording wears what you wore while recording it
     string RememberSkins(string rec)
     {
-        var bot = _you.ForBot();
+        var bot = SkinSet.Parse(_recInitialSkins);
         var e = EditsOf(rec);
         e.Skins = _copySkins && !bot.Empty ? bot.ToString() : "";
         e.Save(EditsPathOf(rec));
@@ -314,6 +314,7 @@ public partial class FakeMimic
         RegisterEventHandler<EventPlayerDeath>((ev, _) => { CountKill(ev.Attacker, ev.Userid); return HookResult.Continue; });
         RegisterListener<Listeners.OnEntitySpawned>(entity =>
         {
+            WatchPossibleGrant(entity);
             if ((_you.Empty && _botSkins.Count == 0) || entity.DesignerName?.StartsWith("weapon_") != true) return;
             // the owner is set right after the spawn. Looked up again by index then, not through the pointer:
             // while a map loads many weapons are gone by the next update, and reading a freed one crashed the game
@@ -358,17 +359,21 @@ public partial class FakeMimic
 
     // A replay grant can spend its spawn update ownerless. Use the same item's first confirmed
     // ownership, before it becomes visible. Never attach a bot's skin to an unclaimed world item.
-    void DressOwnedReplayGrant(CCSPlayerController bot, CBasePlayerWeapon weapon)
+    void DressOwnedReplayGrant(CCSPlayerController bot, CBasePlayerWeapon weapon, Recording.GrantFinish? captured)
     {
         var item = weapon.AttributeManager.Item;
-        if (SetOf(bot) is not { } set || !set.Guns.TryGetValue(item.ItemDefinitionIndex, out var paint))
-            return;
         var def = item.ItemDefinitionIndex;
-        if (weapon.FallbackPaintKit == paint && weapon.FallbackWear == set.WearOf(def)
-            && weapon.FallbackStatTrak == set.StatOf(def)
-            && item.NetworkedDynamicAttributes.Attributes.Count > 0) return;
+        if (captured == null)
+        {
+            if (SetOf(bot) is not { } set || !set.Guns.TryGetValue(def, out var paint)) return;
+            captured = new(paint, set.WearOf(def), set.StatOf(def));
+        }
+        var finish = captured.Value;
+        if (weapon.FallbackPaintKit == finish.Paint && weapon.FallbackWear == finish.Wear &&
+            weapon.FallbackStatTrak == finish.Stat && item.NetworkedDynamicAttributes.Attributes.Count > 0) return;
 
-        DressWeapon(bot, weapon);
+        item.EntityQuality = 0;
+        PaintWeapon(weapon, finish.Paint, finish.Wear, bot.SteamID, finish.Stat);
         // The entity may already have been sent to the client while it waited for ownership.
         Utilities.SetStateChanged(weapon, "CEconEntity", "m_AttributeManager");
         Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackPaintKit");
@@ -395,6 +400,8 @@ public partial class FakeMimic
             var def = weapon.AttributeManager.Item.ItemDefinitionIndex;
             if (!set.Guns.ContainsKey(def) || set.StatOf(def) < 0) return;
             count = set.GunStat[def] = set.StatOf(def) + 1;
+            if (attacker == _recPlayer && _recordedGunLooks.TryGetValue(def, out var before))
+                _recordedGunLooks[def] = before with { Stat = count };
         }
         weapon.FallbackStatTrak = count;
         var item = weapon.AttributeManager.Item;
@@ -427,6 +434,8 @@ public partial class FakeMimic
         var clip = weapon.Clip1;
         weapon.Remove();
         var given = p.GiveNamedItem(name);
+        if (p == _recPlayer && !IsKnife(name) && given != 0 && new CBasePlayerWeapon(given) is { IsValid: true } fresh)
+            SuppressAppearanceRegive(fresh.EntityHandle.Raw);
         Server.NextFrame(() =>
         {
             if (!p.IsValid) return;
@@ -461,6 +470,7 @@ public partial class FakeMimic
             _you = set;
             Directory.CreateDirectory(FakeDemoPaths.Root);
             File.WriteAllText(YouPath, set.ToString());
+            CaptureGunSkinChanges(set);
             return;
         }
         var e = EditsOf(rec);

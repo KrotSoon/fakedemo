@@ -129,6 +129,9 @@ public partial class FakeMimic
 
         var buys = src.Buys;
         var grants = src.GunGrants;
+        var drops = src.GunDrops;
+        var finishes = src.GrantFinishes;
+        var skinChanges = src.SkinChanges;
         if (e.OffsetTicks < 0)
         {
             var skip = SkippedTicks(ticks.Length, e.OffsetTicks);
@@ -136,17 +139,28 @@ public partial class FakeMimic
             if (grants != null)
             {
                 // All skipped grants are available at the cut, but only the last item per slot.
-                grants = grants.TakeWhile(g => g.Tick <= skip).GroupBy(g => Pistols.Contains(g.Item))
-                    .Select(g => (0, g.Last().Item))
-                    .Concat(grants.SkipWhile(g => g.Tick <= skip).Select(g => (g.Tick - skip, g.Item))).ToList();
+                var indexed = grants.Select((g, index) => (g.Tick, g.Item, Index: index)).ToList();
+                var last = indexed.TakeWhile(g => g.Tick <= skip).GroupBy(g => Pistols.Contains(g.Item))
+                    .Select(g => g.Last())
+                    .Where(g => drops?.Any(d => d.Tick > g.Tick && d.Tick < skip && d.Item == g.Item) != true);
+                var kept = last.Concat(indexed.SkipWhile(g => g.Tick <= skip)).ToList();
+                grants = kept.Select(g => (Math.Max(0, g.Tick - skip), g.Item)).ToList();
+                finishes = kept.Select((g, index) => (g.Index, index)).Where(g => finishes.ContainsKey(g.Index))
+                    .ToDictionary(g => g.index, g => finishes[g.Index]);
             }
+            skinChanges = skinChanges.TakeWhile(x => x.Tick <= skip)
+                .GroupBy(x => x.Change[..x.Change.IndexOf('=')])
+                .Select(g => (0, g.Last().Change))
+                .Concat(skinChanges.SkipWhile(x => x.Tick <= skip).Select(x => (x.Tick - skip, x.Change))).ToList();
+            if (drops != null)
+                drops = drops.Select(d => (Math.Max(-1, d.Tick - skip), d.Item)).ToList();
             (ticks, subs, commands) = From(ticks, subs, commands, skip);
         }
 
         // the history is one opaque block for the whole recording with the original angles: it cannot be cut
         // or turned, so a skipped start or a moved path plays with the bot's own spread
         var history = e.OffsetTicks < 0 || e.Moved ? Array.Empty<byte>() : src.History;
-        return new Recording { Team = src.Team, Weapons = src.Weapons, Ticks = ticks, Subs = subs, Commands = commands, Buys = buys, GunGrants = grants, History = history };
+        return new Recording { Team = src.Team, Weapons = src.Weapons, Ticks = ticks, Subs = subs, Commands = commands, Buys = buys, GunGrants = grants, GunDrops = drops, GrantFinishes = finishes, SkinChanges = skinChanges, History = history };
     }
 
     // the ticks from `skip` on, together with their subtick moves and command frames
@@ -910,10 +924,11 @@ public partial class FakeMimic
         var r = _replays.FirstOrDefault(x => x.Bot == victim);
         if (r != null)
         {
-            _bc?.StopReplay(victim.Slot);
-            r.Running = false;
+            if (!r.Ended && (_starting || r.Running || r.WaitingToStart)) r.DiedThisPass = true;
+            r.Running = r.WaitingToStart = false;
             (r.PausedAt, r.BrakeTo) = (-1, -1);
-            return HookResult.Continue;   // stays dead until the next start
+            _bc?.StopReplay(victim.Slot);
+            return HookResult.Continue;   // stays dead until the next manual or loop start
         }
         if (_ownRespawn && !victim.IsHLTV)
             AddTimer(RespawnDelay, () => { if (victim is { IsValid: true, PawnIsAlive: false } && victim.TeamNum >= 2) victim.Respawn(); });
