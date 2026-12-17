@@ -420,7 +420,8 @@ public partial class FakeMimic : BasePlugin
         PerfSpikes.Time("fm", "load: weapon selection", InitWeaponSelection);
         // JIT the cold replay path while the plugin loads, without touching any game entities.
         foreach (Delegate method in new Delegate[] { Play, Go, ClearMap, ClearPaths, KeepWeapon, Prepare,
-                     WithMissingGuns, LoadBotReplay, EquipBots, ApplyModel, ApplySkins, GiveItem, SetHealth, BuildMainMenu })
+                     WithMissingGuns, LoadBotReplay, EquipBots, EquipRecordedLoadout, ApplyModel, ApplySkins,
+                     GiveItem, SetHealth, ShowGiven, RefreshReplayGun, DressOwnedReplayGrant, BuildMainMenu })
             System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(method.Method.MethodHandle);
         _ = Task.Run(PrimeOverlayPayload);  // pure serializer metadata, off the game thread
         if (hotReload)
