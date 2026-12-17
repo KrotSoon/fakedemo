@@ -370,7 +370,7 @@ dismiss.onclick = () => {
     store("pin."+screen.panel,false);send(`panel ${screen.panel} 0`);
   }
   else if(detail && screen.view==="scene") { detail="";context="";redraw(); }
-  else { if(screen.module) store("pin."+screen.module,false); click(screen.module ? "close" : "b9"); }
+  else { if(screen.module) clearModulePin(screen.module); click(screen.module ? "close" : "b9"); }
 };
 
 const keysBtn = document.getElementById("keysBtn"), panel = document.getElementById("keys");
@@ -743,6 +743,30 @@ let prefs={...defaults,...read("ui",{})}, layout="", rect={}, dx=0,dy=0,resizing
 const clamp=(v,l,h)=>Math.max(l,Math.min(v,h));
 const pin=document.querySelector("#pin"),god=document.querySelector("#god");
 const panels=["timeline","tools","group","settings"];
+// The native overlay has one module window alongside the independent scene panels.
+// Reopen a module by its root entry, never by a stale bot, dialog or list selection.
+const pinModules=new Map([
+  ["fm_open skins",m=>m.view==="skins"],
+  ["fm_open wallhack",m=>m.view==="wall"],
+  ["fm_open demos",m=>m.view==="demos"&&m.title==="Demos"],
+  ["fm_open configs",m=>m.title==="Your configs"],
+  ["fm_open mods",m=>m.title==="Mod weapons"],
+]);
+function pinnedModule(){
+  const key=read("pin.module",null)??(read("pin.fm_open wallhack",false)?"fm_open wallhack":"");
+  return pinModules.has(key)?key:"";
+}
+function clearModulePin(key){
+  if(pinnedModule()===key)store("pin.module","");
+}
+function canPinModule(m){
+  return m.ask==null&&pinModules.get(m.module)?.(m)===true;
+}
+function reopenPinnedWindows(companion){
+  for(const name of panels)if(read("pin."+name,false))send("panel "+name+" 2");
+  const module=pinnedModule();
+  if(!companion&&module)send("cmd "+module);
+}
 let displayScale=prefs.scale,scaleFrame=0,resetLayout=false,noticeEffect=null;
 let openedPanels=new Set(),openedModule=null;
 const openPanel=name=>send(`panel ${name} 1`);
@@ -1288,7 +1312,7 @@ function scenePanel(m, root) {
     const r = rows[i];
     const text=({"Configs":"Конфиги","Skins":"Оружие","Demos":"Журнал демок","Paths":"Пути"})[r.t.replace(" ›","")]||r.t.replace(" ›","");
     const b=bound(text+"    ›",()=>{
-      if(r.bind&&openedModule===r.bind){store("pin."+r.bind,false);send("cmd fm_click module close");}
+      if(r.bind&&openedModule===r.bind){clearModulePin(r.bind);send("cmd fm_click module close");}
       else ui("row",i);
     },r.bind,"Grow");
     if(r.bind){b.dataset.opensModule=r.bind;b.setAttribute("aria-pressed",openedModule===r.bind);}
@@ -1698,20 +1722,24 @@ function render(m) {
   dismiss.hidden = !m.panel&&!m.module&&!m.companion&&m.view!=="scene"&&!modernPrompt;
   if(m.backCloses && m.module) dismiss.hidden=false;
   keysBtn.hidden = panel.hidden||!!bindAt;
-  const pinned=m.panel || (m.view==="wall"?m.module:null);
+  const modulePin=canPinModule(m)?m.module:null;
+  const panelPin=m.ask==null&&panels.includes(m.panel)?m.panel:null;
+  const pinned=panelPin||modulePin;
   pin.hidden=!pinned;
-  pin.className=read("pin."+pinned,false)?"Active":"";
+  pin.className=(panelPin?read("pin."+panelPin,false):!!modulePin&&pinnedModule()===modulePin)?"Active":"";
   pin.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8l-1 6 3.5 4v2h-13v-2L9 9 8 3Z" fill="'+(pin.className?'currentColor':'none')+'"/><path d="M12 15v6"/></svg>';
   pin.setAttribute("aria-pressed",String(!!pin.className));
-  pin.onclick=()=>{store("pin."+pinned,!pin.className);redraw();};
+  pin.onclick=()=>{
+    if(panelPin)store("pin."+panelPin,!pin.className);
+    else if(modulePin)store("pin.module",pinnedModule()===modulePin?"":modulePin);
+    else return;
+    redraw();
+  };
   god.hidden=m.view!=="scene"||!!m.panel||!!detail;
   if(!god.hidden){
     const r=m.rows[5];god.textContent=r.sel===2?"◇ Ghost":"◇ God";god.className=r.sel?"Active":"";
     god.onclick=()=>ui("row",5,(r.sel+1)%r.opts.length);
-    if(opening){
-      for(const name of panels)if(read("pin."+name,false))send(`panel ${name} 2`);
-      if(!m.companion&&read("pin.fm_open wallhack",false))send("cmd fm_open wallhack");
-    }
+    if(opening)reopenPinnedWindows(m.companion);
   }
   styleUI();
   const changed=geometry(m);
