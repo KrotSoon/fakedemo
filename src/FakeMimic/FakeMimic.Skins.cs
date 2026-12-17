@@ -325,6 +325,7 @@ public partial class FakeMimic
             {
                 var weapon = Utilities.GetEntityFromIndex<CBasePlayerWeapon>((int)index);
                 if (weapon is not { IsValid: true } || weapon.DesignerName != designer || weapon.EntityHandle.Raw != handle) return;
+                if (_hiddenGiven.Any(h => h.Primed && h.Weapon.Handle == weapon.Handle)) return;
                 if (weapon.OwnerEntity.Value?.As<CCSPlayerPawn>() is not { IsValid: true } pawn) return;
                 if (pawn.Controller.Value?.As<CCSPlayerController>() is { IsValid: true } p) DressWeapon(p, weapon);
             });
@@ -375,6 +376,19 @@ public partial class FakeMimic
         item.EntityQuality = 0;
         PaintWeapon(weapon, finish.Paint, finish.Wear, bot.SteamID, finish.Stat);
         // The entity may already have been sent to the client while it waited for ownership.
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_AttributeManager");
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackPaintKit");
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_flFallbackWear");
+        Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackStatTrak");
+    }
+
+    void ClearUnclaimedGunFinish(CBasePlayerWeapon weapon)
+    {
+        PaintWeapon(weapon, 0, NewWear, 0);
+        var item = weapon.AttributeManager.Item;
+        item.EntityQuality = 0;
+        item.NetworkedDynamicAttributes.Attributes.RemoveAll();
+        item.AttributeList.Attributes.RemoveAll();
         Utilities.SetStateChanged(weapon, "CEconEntity", "m_AttributeManager");
         Utilities.SetStateChanged(weapon, "CEconEntity", "m_nFallbackPaintKit");
         Utilities.SetStateChanged(weapon, "CEconEntity", "m_flFallbackWear");

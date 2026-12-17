@@ -742,7 +742,18 @@ public partial class FakeMimic : BasePlugin
         weapon.Render = System.Drawing.Color.FromArgb(0, weapon.Render);
         Utilities.SetStateChanged(weapon, "CBaseModelEntity", "m_nRenderMode");
         Utilities.SetStateChanged(weapon, "CBaseModelEntity", "m_clrRender");
-        _hiddenGiven.Add(new HiddenGiven(bot, weapon, Server.TickCount, dressStock, finish));
+        var grant = new HiddenGiven(bot, weapon, Server.TickCount, dressStock, finish);
+        _hiddenGiven.Add(grant);
+        // Try the exact newly returned entity before the first network snapshot;
+        // the engine can fill OwnerEntity after GiveNamedItem has returned.
+        if (dressStock && finish is { Paint: > 0 } paint && weapon.IsValid &&
+            weapon.AttributeManager.Item.ItemDefinitionIndex == 2 &&
+            (weapon.OwnerEntity.Value is not { IsValid: true } owner ||
+             owner.Handle == bot.PlayerPawn.Value?.Handle))
+        {
+            DressOwnedReplayGrant(bot, weapon, paint);
+            grant.Primed = true;
+        }
     }
 
     class HiddenGiven(CCSPlayerController bot, CBasePlayerWeapon weapon, int tick, bool dressStock, Recording.GrantFinish? finish)
@@ -751,6 +762,7 @@ public partial class FakeMimic : BasePlugin
         public CBasePlayerWeapon Weapon = weapon;
         public int Tick = tick, Owned = -1;
         public bool DressStock = dressStock;
+        public bool Primed;
         public Recording.GrantFinish? Finish = finish;
     }
 
@@ -772,7 +784,7 @@ public partial class FakeMimic : BasePlugin
                     var finish = h.Finish;
                     if (finish == null && SetOf(h.Bot) is { } set && set.Guns.TryGetValue(def, out var paint))
                         finish = new(paint, set.WearOf(def), set.StatOf(def));
-                    if (def == 2 && finish is { Paint: > 0 } visible &&
+                    if (!h.Primed && def == 2 && finish is { Paint: > 0 } visible &&
                         h.Bot.PlayerPawn.Value is { IsValid: true, WeaponServices: { } ownedSlots } pawn &&
                         h.Weapon.OwnerEntity.Value?.Handle == pawn.Handle)
                     {
@@ -787,6 +799,8 @@ public partial class FakeMimic : BasePlugin
             }
             var ready = h.Owned >= 0 && Server.TickCount - h.Owned >= ShowGivenAfterTicks;
             if (!ready && Server.TickCount - h.Tick < HiddenGivenMaxTicks) return false;
+            if (h.Primed && h.Owned < 0 && h.Weapon.OwnerEntity.Value is not { IsValid: true })
+                ClearUnclaimedGunFinish(h.Weapon);
             h.Weapon.RenderMode = RenderMode_t.kRenderNormal;
             h.Weapon.Render = System.Drawing.Color.FromArgb(255, h.Weapon.Render);
             Utilities.SetStateChanged(h.Weapon, "CBaseModelEntity", "m_nRenderMode");
