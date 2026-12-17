@@ -387,15 +387,15 @@ public partial class FakeMimic : BasePlugin
 
     // replay drives movement, view, buttons and weapon switches; purchases are given here (and a wrong
     // weapon fixed), and a bot that reached the end is frozen in place (otherwise its AI walks away)
-    bool _announcedRecording;
+    (bool Active, string? MovementName) _announcedRecording;
     bool _sentCursor;
     void OnTick()
     {
-        var recording = _recName != null || _take != null;
-        if (_announcedRecording != recording && Overlay)
+        var state = (Active: _recName != null || _take != null, MovementName: _recName);
+        if (_announcedRecording != state && Overlay)
         {
-            _announcedRecording = recording;
-            EmitRaw(recording ? "{\"notice\":\"REC\",\"recording\":true}" : "{\"notice\":\"\",\"recording\":false}");
+            _announcedRecording = state;
+            EmitNotice(state.Active ? "REC" : "");
         }
         PerfSpikes.Time("fm", "menu", () => { CheckOverlay(); WaitCapture(); ShowGiven(); });
         if (_bc == null) return;
@@ -1505,8 +1505,15 @@ public partial class FakeMimic : BasePlugin
     void Say(CCSPlayerController p, string msg)
     {
         if (!Overlay || _noticeMode == 1) p.PrintToChat($" {ChatColors.Green}[FM]{ChatColors.Default} {msg}");
-        else if (_noticeMode == 0) EmitRaw(System.Text.Json.JsonSerializer.Serialize(new { notice = Plain(msg), recording = _recName != null || _take != null }));
+        else if (_noticeMode == 0) EmitNotice(Plain(msg));
     }
+
+    void EmitNotice(string notice) => EmitRaw(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        notice,
+        recording = _recName != null || _take != null,
+        recordingName = _recName,
+    }));
 
     void SetDigits(bool menu)
     {
@@ -1674,6 +1681,7 @@ public partial class FakeMimic : BasePlugin
                 equipment = new List<string>(), cursor = (int?)0, model = "", portrait = "" } } : m.Names?.Select(SceneRow),
             folder = !prime && m.Main ? _category : null,
             loop = !prime && _loop, map = prime ? "" : Server.MapName, recording = !prime && (_recName != null || _take != null),
+            recordingName = prime ? null : _recName,
             playbackLead = !prime && m.Main ? PlaybackLead(_replays) : 0,
             close = m.Main ? "Close" : m.Back != null ? "← Back" : "",
             backCloses = !prime && m.Back == BackFromModule

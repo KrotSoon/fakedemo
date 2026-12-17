@@ -311,11 +311,27 @@ body { font:16px "Segoe UI",sans-serif; color:#f4f6fa }
 #menu #rows .FaceRow { display:flex; text-align:left; align-items:center; gap:16px }
 .FaceRow .Picture { width:92px; height:56px }
 #grip { pointer-events:none }
+#pin svg { display:block; width:17px; height:17px }
+#keys.BindPop { position:absolute; z-index:25; box-sizing:border-box; width:min(286px,calc(100% - 16px)); max-height:calc(100% - 16px); overflow:auto;
+  padding:10px; background:#151c26; border:1px solid #536173; border-radius:12px; box-shadow:0 6px 16px #000b }
+#keys.BindPop .BindHead { display:flex; align-items:center; gap:6px; justify-content:space-between; font:600 14px "Segoe UI"; overflow-wrap:anywhere }
+#keys.BindPop .BindHead button { padding:2px 8px; margin:0 }
+#keys.BindPop .BindCapture { display:block; width:100%; min-height:42px; margin:8px 0 3px; text-align:left }
+#keys.BindPop .BindMeta { display:flex; gap:6px; }
+#keys.BindPop .BindMeta button { flex:1; font-size:12px; padding:6px; margin:0; }
+#keys.BindPop .Conflict p { font:13px "Segoe UI"; margin:6px 0 }
+.FactionPreview { position:absolute; z-index:19; box-sizing:border-box; width:min(310px,calc(100% - 16px)); padding:8px; color:#fff; background:#151c26; border:1px solid #536173; border-radius:12px; box-shadow:0 6px 16px #0009; font:600 13px "Segoe UI"; overflow:auto }
+.FactionPreview strong { display:block; margin-bottom:4px; }
+.FactionPreview .FactionModels { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+.FactionModels figure { margin:0; text-align:center; min-width:0; background:#222c39; border-radius:6px; padding:4px; }
+.FactionModels img { width:100%; height:49px; object-fit:contain; }
+.FactionModels figcaption { overflow-wrap:anywhere; }
+.RecNotice { overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
 <div id="menu">
-  <div class="Header" id="head"><div class="Heading"><div class="Brand">FakeDemo</div><div class="Title" id="title"></div></div><button hidden id="god"></button><button hidden id="pin" title="Закрепить при открытии по H">◇</button><button hidden id="keysBtn">Клавиши</button><button hidden id="dismiss" title="Закрыть окно">×</button></div>
+  <div class="Header" id="head"><div class="Heading"><div class="Brand">FakeDemo</div><div class="Title" id="title"></div></div><button hidden id="god"></button><button hidden id="pin" title="Закрепить при открытии по H" aria-label="Закрепить при открытии по H"></button><button hidden id="keysBtn">Клавиши</button><button hidden id="dismiss" title="Закрыть окно">×</button></div>
   <div id="keys" hidden></div>
   <div id="rows"></div>
   <div id="grip"></div>
@@ -344,6 +360,21 @@ dismiss.onclick = () => {
 
 const keysBtn = document.getElementById("keysBtn"), panel = document.getElementById("keys");
 let actions = [], screen, editing, pending = false, fromList = false, resetting = false;
+let bindAnchor=null, bindAt=null, bindArmed=false;
+function placeBind(){
+  if(!bindAt)return;
+  const bounds=menu.getBoundingClientRect(),at=bindAnchor?.isConnected?bindAnchor.getBoundingClientRect():null;
+  const z=bounds.width/menu.offsetWidth||1,w=panel.offsetWidth,h=panel.offsetHeight;
+  const x=at?(at.left-bounds.left)/z:bindAt.x,y=at?(at.bottom-bounds.top)/z:bindAt.y;
+  panel.style.left=clamp(x,8,Math.max(8,menu.clientWidth-w-8))+"px";
+  panel.style.top=clamp(y,8,Math.max(8,menu.clientHeight-h-8))+"px";
+}
+function openBind(a,e){
+  const bounds=menu.getBoundingClientRect(),z=bounds.width/menu.offsetWidth||1;
+  bindAt={x:(e.clientX-bounds.left)/z,y:(e.clientY-bounds.top)/z};
+  bindAnchor=e.currentTarget;
+  editKey(a,false,true);
+}
 const changedKey = a => a.defaultKey != null && a.key.toUpperCase() !== a.defaultKey.toUpperCase();
 const button = (text, fn) => { const b = el("button", "", text); b.onclick = fn; return b; };
 const owner = key => key && actions.find(a => a.key.toUpperCase() === key.toUpperCase());
@@ -362,17 +393,20 @@ function submitBind(edit){
     fit();
   },4000);
 }
-function showKeys(open) {
+function showKeys(open, compact=false) {
   clearBindRequest();
+  panel.classList.toggle("BindPop",compact);
+  if(!compact){bindAnchor=null;bindAt=null;panel.style.left=panel.style.top="";}
+  bindArmed=false;
   panel.hidden = !open;
-  document.getElementById("rows").hidden = open;
+  document.getElementById("rows").hidden = open&&!compact;
   keysBtn.textContent = open ? "Назад" : "Клавиши";
   panel.replaceChildren();
-  keysBtn.hidden = !open;
+  keysBtn.hidden = !open||compact;
   editing = null;
   resetting = false;
   send(open ? "capture" : "release");
-  if(screen&&!screen.closed){geometry(screen);document.querySelector(".Brand").textContent=open?"Клавиши":brand;}
+  if(screen&&!screen.closed){geometry(screen);document.querySelector(".Brand").textContent=open&&!compact?"Клавиши":brand;}
   fit();
 }
 function listKeys() {
@@ -416,9 +450,26 @@ function backKey() {
   if (resetting || (editing && fromList)) listKeys(); else showKeys(false);
 }
 keysBtn.onclick = () => panel.hidden ? listKeys() : backKey();
-function editKey(a, list = false) {
-  showKeys(true);
-  editing = a; fromList = list;
+function editKey(a, list = false, compact=false) {
+  if(!a){showKeys(false);return;}
+  showKeys(true,compact);
+  editing=a;fromList=list;
+  if(compact){
+    const close=button("×",backKey);close.setAttribute("aria-label","Закрыть");
+    const header=el("div","BindHead");header.append(el("span","",a.text),close);
+    const capture=button("Назначить · "+(a.key.toUpperCase()||"—"),()=>{
+      bindArmed=true;capture.textContent="Нажми клавишу или кнопку мыши 3–5";
+      panel.querySelector(".Conflict").replaceChildren();
+    });
+    capture.className="BindCapture";
+    const meta=el("div","BindMeta");
+    if(changedKey(a))meta.append(button("Сбросить",()=>chooseKey(a.defaultKey)));
+    if(a.key&&a.id!=="fm_menu")meta.append(button("Снять",()=>chooseKey("")));
+    panel.append(header,capture,meta,el("div","Conflict"));
+    placeBind();
+    capture.focus({preventScroll:true});
+    return;
+  }
   panel.append(el("p", "", a.text), el("b", "", "Сейчас: " + (a.key.toUpperCase() || "—")));
   const board = el("div", "Board");
   for (const line of ["F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12", "q w e r t y u i o p [ ]", "a s d f g h j k l", "z x c v b n m , . /"]) {
@@ -451,7 +502,7 @@ function chooseKey(key, confirmed = false) {
   } else {
     submitBind(JSON.stringify({ Cmd: editing.id, Key: key }));
   }
-  fit();
+  placeBind();fit();
 }
 const codes = { Digit0:"0", Enter:"ENTER", Backspace:"BACKSPACE", Delete:"DEL", Insert:"INS", Home:"HOME", End:"END",
   PageUp:"PGUP", PageDown:"PGDN", Tab:"TAB", Space:"SPACE", ArrowLeft:"LEFTARROW", ArrowRight:"RIGHTARROW",
@@ -460,14 +511,18 @@ const codes = { Digit0:"0", Enter:"ENTER", Backspace:"BACKSPACE", Delete:"DEL", 
   Minus:"-", Equal:"=", BracketLeft:"[", BracketRight:"]", Semicolon:"SEMICOLON", Quote:"'", Slash:"/", Backslash:"\\" };
 document.addEventListener("keydown", e => {
   if (panel.hidden || (!editing && e.target.matches("input") && e.code!=="Escape")) return;
-  e.preventDefault();
+  if(bindAt&&!bindArmed&&e.code!=="Escape"){
+    if((e.code==="Enter"||e.code==="Space")&&!panel.contains(e.target))e.preventDefault();
+    return;
+  }
+  e.preventDefault();e.stopImmediatePropagation();
   if (e.repeat) return;
   if (e.code === "Escape") backKey();
   else if (editing) chooseKey(/^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() :
     /^F([1-9]|1[0-2])$/.test(e.code) ? e.code : codes[e.code]);
 }, true);
 panel.onmousedown = e => {
-  if (editing && [1,3,4].includes(e.button)) { e.preventDefault(); chooseKey("MOUSE" + (e.button === 1 ? 3 : e.button + 1)); }
+  if (editing && (!bindAt||bindArmed) && [1,3,4].includes(e.button)) { e.preventDefault(); chooseKey("MOUSE" + (e.button === 1 ? 3 : e.button + 1)); }
 };
 
 function row(r, n, rows) {
@@ -497,7 +552,7 @@ function row(r, n, rows) {
   if (action) {
     b.append(el("span", "BindKey", action.key.toUpperCase() || "—"));
     w.title = "ПКМ · " + action.text;
-    w.oncontextmenu = e => { e.preventDefault(); editKey(action); };
+    w.oncontextmenu = e => { e.preventDefault(); if(!pending)openBind(action,e); };
   }
   if (k === "Toggle" || k === "BigToggle") { const s = el("div", "Switch"); s.append(el("div", "Thumb")); b.append(s); }
   if (!w.classList.contains("Head") && k !== "Info") b.onclick = () => pick("b" + n);
@@ -561,13 +616,47 @@ function tool(text, fn, cls = "", title = text) {
 function bound(text, fn, id, cls = "") {
   const a = actions.find(x => x.id === id);
   const b = tool(text, fn, cls, a ? `${a.text} · ПКМ: клавиша` : text);
-  if (a) b.oncontextmenu = e => { e.preventDefault(); editKey(a); };
+  if (a) b.oncontextmenu = e => { e.preventDefault(); if(!pending)openBind(a,e); };
   return b;
+}
+let factionPreview=null;
+function closeFaction(){
+  if(!factionPreview)return;
+  factionPreview.remove();factionPreview=null;
+}
+function factionField(field,r){
+  const cards=r.look?.factionOptions?.[r.sel??0];
+  if(!cards?.length)return field;
+  const group=el("div","Grow");group.style.minWidth="0";field.style.width="100%";group.append(field);
+  const show=()=>{
+    if((factionPreview&&factionPreview.owner===field)||popup||!panel.hidden)return;
+    closeFaction();
+    const card=el("div","FactionPreview"), list=el("div","FactionModels");
+    card.owner=field;
+    card.append(el("strong","",r.opts[r.sel]??r.t),list);
+    for(const model of cards){
+      const fig=el("figure"),img=el("img");
+      img.alt="";img.loading="lazy";
+      if(/^[\w-]+$/.test(model.portrait||""))img.src="https://fm.portraits/"+model.portrait+".png?2";
+      fig.append(img,el("figcaption","",model.name));list.append(fig);
+    }
+    menu.append(card);factionPreview=card;
+    const rect=menu.getBoundingClientRect(),at=field.getBoundingClientRect(),z=rect.width/menu.offsetWidth||1;
+    const top=(at.top-rect.top)/z,bottom=(at.bottom-rect.top)/z,above=top>menu.clientHeight-bottom;
+    card.style.left=clamp((at.left-rect.left)/z,8,menu.clientWidth-card.offsetWidth-8)+"px";
+    card.style.maxHeight=Math.max(56,Math.min(250,(above?top:menu.clientHeight-bottom)-8))+"px";
+    card.style[above?"bottom":"top"]=(above?menu.clientHeight-top:bottom)+"px";
+    card.onpointerleave=e=>{if(!group.contains(e.relatedTarget))closeFaction();};
+  };
+  group.onpointerenter=show;
+  group.onpointerleave=e=>{if(!factionPreview?.contains(e.relatedTarget))closeFaction();};
+  field.onfocus=show;field.onblur=closeFaction;
+  return group;
 }
 function dropdown(labels, selected, change) {
   const s=tool(labels[selected]??"—",()=>{
     const same=popup?.owner===s;
-    closePopup();
+    closeFaction();closePopup();
     if(same||!labels.length)return;
     const box=el("div","Choices");box.setAttribute("role","listbox");
     const bounds=menu.getBoundingClientRect(),at=s.getBoundingClientRect(),z=bounds.width/menu.offsetWidth;
@@ -598,6 +687,8 @@ function closePopup(){
   popup.owner.setAttribute("aria-expanded",false);popup.box.remove();popup=null;send("dismissPopup");
 }
 document.addEventListener("pointerdown",e=>{
+  if(bindAt&&!panel.contains(e.target)&&!pending)backKey();
+  if(factionPreview&&!factionPreview.contains(e.target)&&!factionPreview.owner.contains(e.target))closeFaction();
   if(popup&&!popup.box.contains(e.target)&&!popup.owner.contains(e.target))closePopup();
 },true);
 document.addEventListener("keydown",e=>{
@@ -609,7 +700,7 @@ document.addEventListener("keydown",e=>{
     e.preventDefault();
   }
 },true);
-document.getElementById("rows").addEventListener("scroll",closePopup);
+document.getElementById("rows").addEventListener("scroll",()=>{closePopup();closeFaction();if(bindAt&&!pending)backKey();});
 function loadPrefs(key) {
   try { return JSON.parse(localStorage.getItem(key)) || []; } catch { return []; }
 }
@@ -735,7 +826,7 @@ window.addEventListener("storage",e=>{
 });
 let lastBlur;
 function geometry(m){
-  const key=!panel.hidden?"keys":m.panel || (m.view==="scene" && detail ? context?"context":"movement" :
+  const key=!panel.hidden&&!bindAt?"keys":m.panel || (m.view==="scene" && detail ? context?"context":"movement" :
     m.view==="wall" && paletteOpen?"palette":m.view==="list"?m.title:m.view||m.module||m.title);
   const changed=layout!==key;
   layout=key;
@@ -1082,7 +1173,9 @@ function timelinePanel(m,root,play){
   time.disabled=up.disabled=down.disabled=!data.length;
   for(const b of [up,down])b.onmousedown=e=>e.preventDefault();
   const steps=el("div","Steps");steps.append(up,down);
-  const controls=bar(current,el("span","Hint","Сдвиг, с"),time,steps,tool("Сбросить",()=>ui("offset",st.current,0)),tool("↶ Отмена",()=>ui("undo")));
+  const history=redo=>{dropPending();ui(redo?"redo":"undo");};
+  const controls=bar(current,el("span","Hint","Сдвиг, с"),time,steps,tool("Сбросить",()=>{dropPending();ui("offset",st.current,0);}),
+    tool("↶",()=>history(false),"","Отменить · Ctrl+Z"),tool("↷",()=>history(true),"","Повторить · Ctrl+Shift+Z"));
   controls.classList.add("Offset");root.append(controls,status);
 }
 function cancelGroupDelete(){
@@ -1441,7 +1534,7 @@ function desktopPanel(m,root) {
       for(let i=0;i<rows.length;i++){
         const r=rows[i];
         if(r.kind==="Toggle")root.append(toggle(r.t,r.on,()=>ui("row",i)));
-        else if(r.opts?.length)root.append(label(r.t,dropdown(r.opts,r.sel,j=>ui("row",i,j))));
+        else if(r.opts?.length)root.append(label(r.t,factionField(dropdown(r.opts,r.sel,j=>ui("row",i,j)),r)));
       }
       return;
     }
@@ -1474,6 +1567,7 @@ function desktopPanel(m,root) {
 const nativeEditor = "#rows input:not([type=checkbox]):not([type=range]), #rows select";
 document.addEventListener("pointerdown",e=>{
   if(e.target.closest(nativeEditor))send("focus");
+  else if(panel.hidden&&screen?.panel==="timeline"&&e.target.closest("#rows")&&!e.target.closest("button")){keyboard=true;send("focus");}
   else if(document.activeElement?.matches(nativeEditor)&&!keyboard&&screen?.ask==null)send("release");
 });
 let restoringEditor=false;
@@ -1494,12 +1588,22 @@ document.addEventListener("keydown",e=>{
     if(e.code==="Escape"&&cancelGroupDelete()){e.preventDefault();return;}
     if(e.ctrlKey)return;
   }
-  if(!panel.hidden||!screen?.view||e.target.matches("input,select")||e.repeat)return;
+  if(!panel.hidden||e.defaultPrevented||e.target.closest?.("input,select,textarea,[contenteditable=true]")||e.repeat)return;
+  if(e.code==="Escape"&&factionPreview){closeFaction();e.preventDefault();return;}
+  const confirm=document.querySelector("#rows [data-enter-delete]");
+  if(confirm&&deleteScreen(screen)&&e.code==="Enter"&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey){
+    if(e.target.closest?.("button")&&e.target!==confirm)return;
+    e.preventDefault();confirm.click();return;
+  }
+  if(!screen?.view)return;
   if(e.ctrlKey&&e.code==="KeyF"){e.preventDefault();menu.querySelector(".Search")?.focus();return;}
   if(screen.view!=="scene"||(!keyboard&&!detail&&screen.panel!=="timeline"))return;
   const ids=screen.scene.flatMap((x,i)=>selected.has(x.name)?[i]:[]);
   if(e.ctrlKey&&e.code==="KeyA"){screen.scene.forEach(x=>selected.add(x.name));redraw();}
-  else if(e.ctrlKey&&e.code==="KeyZ")ui("undo");
+  else if(e.ctrlKey&&!e.altKey&&!e.metaKey&&e.code==="KeyZ"){
+    const st=state(screen);clearTimeout(st.offsetTimer);st.offsetTimer=null;st.offsetEdit=null;
+    ui(e.shiftKey?"redo":"undo");
+  }
   else if(detail&&e.code==="F2")ui("rename",screen.scene.findIndex(x=>x.name===detail));
   else if(ids.length===1&&e.code==="F2")ui("rename",ids);
   else if(e.ctrlKey&&ids.length&&["KeyC","KeyD","KeyV"].includes(e.code))ui(({KeyC:"copy",KeyD:"duplicate",KeyV:"paste"})[e.code],ids);
@@ -1508,8 +1612,12 @@ document.addEventListener("keydown",e=>{
 });
 let last = "",brand="FakeDemo";
 let titleEntrance;
+const deleteScreen=m=>!!m&&!m.closed&&!m.view&&m.ask==null&&/^Delete .+\?$/.test(m.title||"")&&m.rows?.some(r=>r.t==="Delete movement"&&r.accent);
 function render(m) {
-  closePopup();
+  closePopup();closeFaction();
+  const wasDelete=deleteScreen(screen),isDelete=deleteScreen(m);
+  if(wasDelete&&!isDelete)send("release");
+  if(bindAt&&(m.closed||m.view!==screen?.view||m.panel!==screen?.panel||m.module!==screen?.module||m.title!==screen?.title))showKeys(false);
   const contents = document.getElementById("rows");
   const active = document.activeElement;
   const editing = contents.contains(active) && active.matches(nativeEditor);
@@ -1518,6 +1626,7 @@ function render(m) {
   const savedInput = sameEditor ? { key:active.dataset.fdInput, value:active.value, start:active.selectionStart,end:active.selectionEnd, track:active.dataset.fdTrack, submitted:active.dataset.fdSubmitted } : null;
   if(editing&&!savedInput&&!keyboard&&screen?.ask==null)send("release");
   if(screen?.panel==="timeline"&&(m.closed||m.ask!=null||stateKey(m)!==stateKey(screen)||m.map!==screen.map)){
+    if(keyboard){keyboard=false;send("release");}
     const st=state(screen);clearTimeout(st.offsetTimer);st.offsetTimer=null;st.offsetEdit=null;st.offsetHint="";
   }
   if(m.closed&&screen?.panel==="group")delete state(screen).deleteRequest;
@@ -1547,11 +1656,12 @@ function render(m) {
   menu.classList.toggle("Companion", !!m.companion);
   dismiss.hidden = !m.panel&&!m.module&&!m.companion&&m.view!=="scene"&&!modernPrompt;
   if(m.backCloses && m.module) dismiss.hidden=false;
-  keysBtn.hidden = panel.hidden;
+  keysBtn.hidden = panel.hidden||!!bindAt;
   const pinned=m.panel || (m.view==="wall"?m.module:null);
   pin.hidden=!pinned;
   pin.className=read("pin."+pinned,false)?"Active":"";
-  pin.textContent=pin.className?"◆":"◇";
+  pin.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8l-1 6 3.5 4v2h-13v-2L9 9 8 3Z" fill="'+(pin.className?'currentColor':'none')+'"/><path d="M12 15v6"/></svg>';
+  pin.setAttribute("aria-pressed",String(!!pin.className));
   pin.onclick=()=>{store("pin."+pinned,!pin.className);redraw();};
   god.hidden=m.view!=="scene"||!!m.panel||!!detail;
   if(!god.hidden){
@@ -1571,8 +1681,8 @@ function render(m) {
   const again = !changed && last === viewId;
   last = viewId;
   const names={scene:"FakeDemo",movement:"Мувмент",context:"Мувмент",tools:"Инструменты",settings:"Настройки",timeline:"Таймлайн",group:"Правка",modelsT:"Модели",modelsCT:"Модели",skins:"Скины",wall:"Wallhack",palette:"Wallhack",demos:"Журнал демок",take:"Демка","Your configs":"Конфиги"};
-  if(panel.hidden)brand=names[layout]||(layout.startsWith("Folders on ")?"Папки":"FakeDemo");
-  document.querySelector(".Brand").textContent=panel.hidden?brand:"Клавиши";
+  if(panel.hidden||bindAt)brand=names[layout]||(layout.startsWith("Folders on ")?"Папки":"FakeDemo");
+  document.querySelector(".Brand").textContent=panel.hidden||bindAt?brand:"Клавиши";
   const caption=m.title==="New movement"?"Новый мувмент":/^Delete .+\?$/.test(m.title||"")?"Подтверждение удаления":m.title;
   title.textContent=" /  "+(layout==="palette"?"Цвета":layout==="scene"?m.map||m.folder:context||m.folder||caption);
   lazyPictures.disconnect();
@@ -1584,7 +1694,11 @@ function render(m) {
       m.rows.forEach((r,i)=>{
         if(/^(←\s*)?(Back|Cancel)$/.test(r.t))return;
         const text=r.t.replace(/^Record as (.+)$/,"Записать как $1").replace(/^Delete movement$/,"Удалить мувмент").replace(/^Delete (\d+) movements$/,"Удалить мувменты: $1");
-        rows.append(strip(tool(text,()=>click("b"+(i+1)),r.accent?"Danger Grow":"Active Grow")));
+        const cmd=tool(text,()=>{if(cmd.dataset.enterDelete)cmd.disabled=true;click("b"+(i+1));},r.accent?"Danger Grow":"Active Grow");
+        if(isDelete&&r.t==="Delete movement"){
+          cmd.dataset.enterDelete="1";cmd.setAttribute("aria-keyshortcuts","Enter");
+        }
+        rows.append(strip(cmd));
       });
     }else rows.append(...m.rows.map((r,i)=>row(r,i+1,m.rows)));
     if(savedInput){
@@ -1596,6 +1710,9 @@ function render(m) {
       }else if(!keyboard)send("release");
     }
   } finally { restoringEditor=false; }
+  if(isDelete&&!wasDelete){
+    rows.tabIndex=-1;send("focus");rows.focus({preventScroll:true});
+  }
   if (m.ask != null) {
     // the window takes the keyboard from the game for the field and gives it back after Enter / Esc
     const a = el("div", "Strip Ask"), f = el("input","PromptText Grow");
@@ -1656,7 +1773,7 @@ if (host) {
       else apply?.(data.sample);
       return;
     }
-    if(data.closePopup){closePopup();return;}
+    if(data.closePopup){closePopup();closeFaction();return;}
     if(data.escape){
       if(!screen||screen.closed)return;
       if(cancelGroupDelete())return;
@@ -1694,13 +1811,15 @@ if (host) {
       styleUI();
       const rec=data.recording&&prefs.indicator;
       const noticeRows=document.querySelector("#rows"),kind=rec?"rec":"text";
+      const recText=data.recordingName?"Запись  ·  "+data.recordingName:"Запись  ·  REC";
       if(noticeRows.dataset.kind!==kind||(!rec&&noticeRows.textContent!==data.notice)){
         noticeRows.dataset.kind=kind;
-        noticeRows.replaceChildren(...(rec?[el("span","RecDot Pulse"),document.createTextNode("Запись  ·  REC")]:[document.createTextNode(data.notice)]));
+        noticeRows.replaceChildren(...(rec?[el("span","RecDot Pulse"),el("span","RecNotice",recText)]:[document.createTextNode(data.notice)]));
         noticeEffect?.cancel();
         if(prefs.motion!==2)noticeEffect=menu.animate([{opacity:0,transform:prefs.motion?"translateY(12px) scale(.93)":"translateY(5px)"},{opacity:1,transform:"none"}],
           {duration:prefs.motion?320:160,easing:prefs.motion?"cubic-bezier(.22,1.52,.46,1)":"cubic-bezier(.18,.75,.3,1)"});
       }
+      if(rec){const label=noticeRows.querySelector(".RecNotice");if(label&&label.textContent!==recText)label.textContent=recText;}
       send(`layout toast${prefs.corner} ${prefs.corner%2?3:200} ${prefs.corner>1?200:3} 0`);
       fit();
       if(!rec)window.noticeTimeout=setTimeout(()=>send("quiet"),3000);
@@ -1720,10 +1839,10 @@ if (host) {
     if (pending) {
       if(data.bindRequest!==pending)return;
       clearBindRequest();
-      if (data.error) { panel.querySelector(".Conflict").textContent = data.error; fit(); return; }
+      if (data.error) { panel.querySelector(".Conflict").textContent = data.error; placeBind();fit(); return; }
       backKey();
     } else if (!panel.hidden) {
-      if (editing) editKey(actions.find(a => a.id === editing.id), fromList); else listKeys();
+      if (editing) editKey(actions.find(a => a.id === editing.id), fromList,!!bindAt); else listKeys();
     }
     if (screen && !screen.closed && screen.ask == null) render(screen);
   });

@@ -119,7 +119,7 @@ public partial class FakeMimic
         }
         if (op == "folders") { Run(p, CategoriesMenu); return; }
         if (op == "new") { Run(p, NewFolder); return; }
-        if (op == "undo") { UndoScene(p); return; }
+        if (op is "undo" or "redo") { RestoreSceneEdit(p, redo: op == "redo"); return; }
         var names = new List<string>();
         foreach (var token in a[3].Split(','))
         {
@@ -209,13 +209,16 @@ public partial class FakeMimic
                 var skins = op == "paste" || (op == "group" && value % 2 == 1);
                 if (skins && _appearance == null) { Say(p, "Copy appearance first"); return; }
                 var before = new Dictionary<string, byte[]?>();
+                var after = new Dictionary<string, byte[]?>();
+                var recordings = new Dictionary<string, (long, DateTime, DateTime)>();
                 try
                 {
                     using var tx = new StorageFiles();
                     foreach (var n in names)
                     {
                         var path = EditsPathOf(n);
-                        before[n] = File.Exists(path) ? File.ReadAllBytes(path) : null;
+                        before[n] = ReadSceneSidecar(path);
+                        recordings[n] = SceneRecordingStamp(n);
                         var e = EditsOf(n);
                         if (op == "here")
                         {
@@ -236,13 +239,19 @@ public partial class FakeMimic
                         else if (op == "die") e.DieAtEnd = value != 0;
                         else if (op != "paste") e.OffsetTicks = Math.Clamp((op == "shift" ? e.OffsetTicks : 0) + value, -38400, 38400);
                         if (skins) e.Skins = _appearance!.Empty ? "" : _appearance.ToString();
-                        tx.StageText(path, e.Serialize());
+                        var bytes = System.Text.Encoding.UTF8.GetBytes(e.Serialize());
+                        after[n] = bytes;
+                        if (!SameSceneBytes(before[n], bytes))
+                            tx.StageWrite(path, stream => stream.Write(bytes));
                     }
                     tx.Commit();
                 }
                 catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is FormatException)
                 { Say(p, "Group edit not saved: " + ex.Message); return; }
-                _undo = (MapDir, before, names.ToDictionary(n => n, n => File.GetLastWriteTimeUtc(EditsPathOf(n))));
+                var history = SceneHistoryOf();
+                history.Redo.Clear();
+                if (names.Any(n => !SameSceneBytes(before[n], after[n])))
+                    PushSceneEdit(history.Undo, new SceneEdit(before, after, recordings));
                 foreach (var n in names)
                 {
                     Reload(n);
@@ -258,27 +267,80 @@ public partial class FakeMimic
     }
 
     SkinSet? _appearance;
-    (string Folder, Dictionary<string, byte[]?> Before, Dictionary<string, DateTime> Stamp)? _undo;
-    void UndoScene(CCSPlayerController p)
+    sealed record SceneEdit(Dictionary<string, byte[]?> Before, Dictionary<string, byte[]?> After,
+        Dictionary<string, (long, DateTime, DateTime)> Recordings);
+    sealed class SceneHistory
     {
-        if (_undo is not { } u || u.Folder != MapDir || u.Stamp.Any(pair =>
-            !File.Exists(PathOf(pair.Key)) || File.GetLastWriteTimeUtc(EditsPathOf(pair.Key)) != pair.Value))
-        { Say(p, "No unchanged edit to undo"); return; }
+        public readonly List<SceneEdit> Undo = new();
+        public readonly List<SceneEdit> Redo = new();
+    }
+    // Cleared on map start. Independent folders must never share undo entries.
+    Dictionary<string, SceneHistory>? _undo;
+    SceneHistory SceneHistoryOf()
+    {
+        var histories = _undo ??= new(StringComparer.OrdinalIgnoreCase);
+        var folder = MapDir;
+        if (histories.TryGetValue(folder, out var history)) return history;
+        if (histories.Count >= 16) histories.Remove(histories.Keys.First());
+        return histories[folder] = new();
+    }
+
+    static void PushSceneEdit(List<SceneEdit> stack, SceneEdit edit)
+    {
+        if (stack.Count >= 32) stack.RemoveAt(0);
+        stack.Add(edit);
+    }
+
+    static byte[]? ReadSceneSidecar(string path) => File.Exists(path) ? File.ReadAllBytes(path) : null;
+    static bool SameSceneBytes(byte[]? a, byte[]? b) =>
+        a == null || b == null ? a == b : a.AsSpan().SequenceEqual(b);
+
+    (long, DateTime, DateTime) SceneRecordingStamp(string name)
+    {
+        var file = new FileInfo(PathOf(name));
+        return (file.Length, file.CreationTimeUtc, file.LastWriteTimeUtc);
+    }
+
+    void RestoreSceneEdit(CCSPlayerController p, bool redo)
+    {
+        var history = SceneHistoryOf();
+        var from = redo ? history.Redo : history.Undo;
+        var to = redo ? history.Undo : history.Redo;
+        var verb = redo ? "redo" : "undo";
+        if (from.Count == 0) { Say(p, "No edit to " + verb); return; }
+        var entry = from[^1];
+        var expected = redo ? entry.Before : entry.After;
+        var target = redo ? entry.After : entry.Before;
         try
         {
-            using var tx = new StorageFiles();
-            foreach (var (name, bytes) in u.Before)
+            foreach (var (name, bytes) in expected)
             {
+                if (!File.Exists(PathOf(name)) || SceneRecordingStamp(name) != entry.Recordings[name] ||
+                    !SameSceneBytes(ReadSceneSidecar(EditsPathOf(name)), bytes))
+                {
+                    history.Undo.Clear();
+                    history.Redo.Clear();
+                    Say(p, "Movement changed outside timeline history; cannot " + verb);
+                    return;
+                }
+            }
+
+            using var tx = new StorageFiles();
+            foreach (var (name, bytes) in target)
+            {
+                if (SameSceneBytes(bytes, expected[name])) continue;
                 var path = EditsPathOf(name);
                 if (bytes != null) tx.StageWrite(path, stream => stream.Write(bytes));
-                else if (File.Exists(path)) tx.StageRemove(path);
+                else if (expected[name] != null) tx.StageRemove(path);
             }
             tx.Commit();
         }
         catch (Exception ex) when (StorageFiles.IsFailure(ex))
-        { Say(p, "Undo could not be saved: " + ex.Message); return; }
-        _undo = null;
-        foreach (var name in u.Before.Keys)
+        { Say(p, "Could not " + verb + ": " + ex.Message); return; }
+
+        from.RemoveAt(from.Count - 1);
+        PushSceneEdit(to, entry);
+        foreach (var name in target.Keys)
         {
             Reload(name);
             Refresh(name, _ => true, gloves: true);

@@ -72,13 +72,25 @@ public partial class FakeMimic
         {
             foreach (var team in new[] { "t", "ct" })
             {
-                var factions = _models.Select(FactionOf).Where(f => FactionFits(f, team)).Distinct().ToList();
+                var modelGroups = _models
+                    .Select(model => (model, faction: FactionOf(model)))
+                    .Where(x => FactionFits(x.faction, team))
+                    .ToLookup(x => x.faction, x => x.model);
+                var factions = modelGroups.Select(g => g.Key).ToList();
+                var side = team == "ct" ? 3 : 2;
+                var factionOptions = factions.Select(f => modelGroups[f])
+                    .Prepend(modelGroups.SelectMany(g => g))
+                    .Select(models => models.Distinct()
+                        .Select(model => new { name = ModelName(model), portrait = Portrait(model, side) })
+                        .ToArray())
+                    .ToArray();
                 var current = team == "t" ? _autoFactionT : _autoFactionCt;
                 var all = _autoBot == 2 ? "Все фракции" : "Авто по сцене";
                 items.Add(new("Фракция " + team.ToUpperInvariant(), _ => { })
                 {
                     Kind = ApiRowKind.Choice,
                     Options = factions.Select(FactionName).Prepend(all).ToList(),
+                    Look = new { factionOptions },
                     Selected = factions.IndexOf(current) + 1,
                     Choose = (pl, i) => {
                         var faction = i == 0 ? "" : factions[i - 1];
