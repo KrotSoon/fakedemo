@@ -110,7 +110,7 @@ function AssertRestored($s,[string]$label) {
 }
 if ($FullPackage) {
   $script:Here=(Resolve-Path -LiteralPath $FullPackage).Path
-  Assert ((Get-Content -LiteralPath (Join-Path $script:Here 'VERSION') -Raw).Trim() -eq '0.13.0') 'expected 0.13.0 assets'
+  Assert ((Get-Content -LiteralPath (Join-Path $script:Here 'VERSION') -Raw).Trim() -eq '0.13.1') 'expected 0.13.1 assets'
   foreach($d in (Get-Content -Raw (Join-Path $script:Here 'deps.json') | ConvertFrom-Json).items) {
     Assert ((Get-FileHash -LiteralPath (Join-Path $script:Here ('deps/'+$d.file))).Hash -eq $d.sha256) 'local bundled dependency mismatch'
   }
