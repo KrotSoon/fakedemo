@@ -2,6 +2,7 @@
 // Deployed to addons/counterstrikesharp/shared/FakeMimicApi/FakeMimicApi.dll; add-ons reference it
 // with Private=false and get the implementation through the "fakemimic:api" plugin capability.
 using CounterStrikeSharp.API.Core;
+using System.Threading.Channels;
 
 namespace FakeMimicApi;
 
@@ -29,6 +30,40 @@ public static class FakeDemoPaths
 
     /// perf/<plugin>.csv, marks.txt (F6), the launcher's system.csv and lag_*.txt
     public static string Perf => Path.Combine(Root, "perf");
+}
+
+// The profiler must not block a game tick on a disk write. Keep FIFO ordering
+// (CSV header before rows), bounded memory, and never wait for the consumer.
+internal static class PerfCsv
+{
+    readonly record struct Entry(string Path, string Text, bool Header);
+    static readonly Lazy<Channel<Entry>> Writer = new(() =>
+    {
+        var queue = Channel.CreateBounded<Entry>(new BoundedChannelOptions(4096)
+        {
+            SingleReader = true,
+            AllowSynchronousContinuations = false,
+            FullMode = BoundedChannelFullMode.Wait
+        });
+        _ = Task.Run(async () =>
+        {
+            await foreach (var item in queue.Reader.ReadAllAsync())
+                try
+                {
+                    if (item.Header)
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(item.Path)!);
+                        File.WriteAllText(item.Path, item.Text);
+                    }
+                    else File.AppendAllText(item.Path, item.Text);
+                }
+                catch (Exception) { } // Diagnostic output remains best effort.
+        });
+        return queue;
+    });
+
+    public static bool TryWrite(string path, string value, bool header = false)
+        => Writer.Value.Writer.TryWrite(new(path, value, header));
 }
 
 /// Named pieces of work that took SpikeMs or more, one line each in perf/spikes.csv (time, plugin, what, ms):
@@ -80,7 +115,7 @@ public static class PerfSpikes
         {
             var path = Path.Combine(FakeDemoPaths.Perf, "spikes.csv");
             var c = System.Globalization.CultureInfo.InvariantCulture;
-            File.AppendAllText(path, string.Format(c, "{0:O},{1},{2},{3},{4},{5:0.0}\n", DateTimeOffset.UtcNow, session, Environment.ProcessId, plugin, what.Replace(',', ' '), ms));
+            PerfCsv.TryWrite(path, string.Format(c, "{0:O},{1},{2},{3},{4},{5:0.0}\n", DateTimeOffset.UtcNow, session, Environment.ProcessId, plugin, what.Replace(',', ' '), ms));
         }
         catch (Exception) { }
     }
@@ -101,6 +136,7 @@ public sealed class PerfLog
 
     readonly string _header;
     string? _session;
+    bool _headerQueued;
 
     public PerfLog(string name, string extraHeader, Func<string> extra)
     {
@@ -119,10 +155,10 @@ public sealed class PerfLog
             _second = -1;
             _work.Reset();
             _gap.Reset();
-            if (session != null)
-                try { Directory.CreateDirectory(FakeDemoPaths.Perf); File.WriteAllText(_path, _header); } catch (Exception) { }
+            _headerQueued = false;
         }
         if (session == null) return;
+        if (!_headerQueued && !(_headerQueued = PerfCsv.TryWrite(_path, _header, header: true))) return;
         if (_gap.IsRunning)
         {
             var g = _gap.Elapsed.TotalMilliseconds;
@@ -147,7 +183,7 @@ public sealed class PerfLog
         var c = System.Globalization.CultureInfo.InvariantCulture;
         var line = string.Format(c, "{0:O},{1},{2},{3:0.00},{4:0.00},{5},{6},{7:0},{8}\n", now, _session, Environment.ProcessId, _sum / Math.Max(1, _ticks), _max, _ticks, _slow, _gapMax, _extra());
         (_sum, _max, _ticks, _slow, _gapMax) = (0, 0, 0, 0, 0);
-        try { File.AppendAllText(_path, line); } catch (Exception) { }
+        PerfCsv.TryWrite(_path, line);
     }
 }
 
