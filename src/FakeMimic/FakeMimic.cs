@@ -766,7 +766,24 @@ public partial class FakeMimic : BasePlugin
             if (h.Owned < 0 && h.Bot.IsValid && h.Bot.PlayerPawn.Value?.WeaponServices?.MyWeapons.Any(w => w.Value?.Handle == h.Weapon.Handle) == true)
             {
                 h.Owned = Server.TickCount;
-                if (h.DressStock) DressOwnedReplayGrant(h.Bot, h.Weapon, h.Finish);
+                if (h.DressStock)
+                {
+                    var def = h.Weapon.AttributeManager.Item.ItemDefinitionIndex;
+                    var finish = h.Finish;
+                    if (finish == null && SetOf(h.Bot) is { } set && set.Guns.TryGetValue(def, out var paint))
+                        finish = new(paint, set.WearOf(def), set.StatOf(def));
+                    if (def == 2 && finish is { Paint: > 0 } visible &&
+                        h.Bot.PlayerPawn.Value is { IsValid: true, WeaponServices: { } ownedSlots } pawn &&
+                        h.Weapon.OwnerEntity.Value?.Handle == pawn.Handle)
+                    {
+                        // Dual Berettas can cache their default client material while the grant is hidden.
+                        // Replace it before making it visible, using the same refresh as timed skin
+                        // changes. This is not a recorded grant/drop and leaves no old world item.
+                        RefreshReplayGun(h.Bot, ownedSlots, h.Weapon, (visible.Paint, visible.Wear, visible.Stat));
+                        return true;
+                    }
+                    DressOwnedReplayGrant(h.Bot, h.Weapon, finish);
+                }
             }
             var ready = h.Owned >= 0 && Server.TickCount - h.Owned >= ShowGivenAfterTicks;
             if (!ready && Server.TickCount - h.Tick < HiddenGivenMaxTicks) return false;
