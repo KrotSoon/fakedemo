@@ -327,6 +327,21 @@ body { font:16px "Segoe UI",sans-serif; color:#f4f6fa }
 .FactionModels img { width:100%; height:49px; object-fit:contain; }
 .FactionModels figcaption { overflow-wrap:anywhere; }
 .RecNotice { overflow-wrap:anywhere; }
+.EquipmentPair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:1px;
+  min-height:63px; padding:1px; border-radius:11px; background:#44505c; margin-top:6px; overflow:hidden }
+#menu #rows .EquipmentHalf { display:flex; text-align:left; align-items:center; gap:7px; min-width:0;
+  padding:6px 7px; border-radius:0; border:0 }
+.EquipmentHalf > .Picture { width:46px; height:43px; flex:none; object-fit:contain; }
+.EquipmentHalf .EquipmentWords { flex:1; min-width:0; }
+.EquipmentWords > * { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.EquipmentWords strong { font-size:14px; }
+.EquipmentWords small { font-size:12px; color:#aab7c8; }
+.EquipmentHalf > .EquipmentArrow { color:#b5c3d3; }
+.EquipmentNeutral { filter:grayscale(1); }
+.EquipmentBack { justify-content:space-between; }
+.EquipmentBack strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--gold); }
+#menu #rows .EquipmentPassive { padding:6px 10px; height:43px; font-size:14px; }
+#menu #rows .EquipmentPassive .Picture { width:42px; height:36px; }
 </style>
 </head>
 <body>
@@ -975,25 +990,28 @@ function settings(root){
       store("reset",Date.now());layout="";resetLayout=true;redraw();
     })));
 }
-function stateKey(m) { return [m.panel,m.module,m.view,m.title,m.folder].join("|"); }
+function stateKey(m) {
+  const look=m.view==="skins"?m.rows?.[0]?.look:null;
+  return [m.panel,m.module,m.view,m.title,m.folder,look?.section,look?.section!=="overview"?look?.item:null].join("|");
+}
 function state(m) {
   const key = stateKey(m);
   if (!states.has(key)) states.set(key, { query:"", mode:0, top:0 });
   return states.get(key);
 }
 function redraw() { render(screen); }
-function searchBox(m, target, records, deck = false) {
+function searchBox(m, target, records, deck = false, filters = true) {
   const st = state(m), search = el("input", "Search");
   search.placeholder = "Поиск"; search.value = st.query; search.dataset.fdInput="search";
   const modes = dropdown(["Все","★ Избранное","Недавние"], st.mode, i => { st.mode = i; paint(); });
   const list = el("div", deck ? "Deck" : "");
-  const tools = strip(search, modes); tools.classList.add("Sticky");
+  const tools = filters?strip(search,modes):strip(search); tools.classList.add("Sticky");
   function paint() {
     const q = search.value.toLowerCase().trim();
     st.query = search.value;
     const shown = records.filter(r => r.label.toLowerCase().includes(q) &&
-      (!st.mode || (st.mode === 1 ? favorites.has(r.key) : recent.includes(r.key))));
-    if (st.mode === 2) shown.sort((a,b) => recent.indexOf(a.key) - recent.indexOf(b.key));
+      (!filters || !st.mode || (st.mode === 1 ? favorites.has(r.key) : recent.includes(r.key))));
+    if (filters && st.mode === 2) shown.sort((a,b) => recent.indexOf(a.key) - recent.indexOf(b.key));
     list.replaceChildren();
     for (const r of shown) {
       const node = r.make();
@@ -1002,7 +1020,7 @@ function searchBox(m, target, records, deck = false) {
       const extra = r.remove
         ? tool("×", r.remove, "Tiny Danger", r.removeLabel || "Удалить…")
         : r.actions === false ? null : tool(isFavorite ? "★" : "☆", toggleFavorite, "Tiny", "Избранное");
-      node.addEventListener("click", () => remember(r.key, false), true);
+      if(r.actions!==false)node.addEventListener("click", () => remember(r.key, false), true);
       const actions = extra ? [node, extra] : [node];
       if (deck) { const cell = el("div","Tile"); cell.append(...actions); list.append(cell); }
       else { node.style.flex = "1"; node.style.minWidth = "0"; list.append(strip(...actions)); }
@@ -1042,7 +1060,7 @@ function movement(root,x,i){
     strip(tool("Перезаписать",()=>ui("rec",i))),
     strip(el("strong","","Бот"),...["Нет","T","CT"].map((t,j)=>tool(t,()=>ui(j?"team":"remove",i,j-1),x.team===j-1?"Active":""))),
     strip(tool("Имя бота…",()=>ui("botname",i),"Grow"),tool("Имя мувмента",()=>ui("botnameclear",i),"","Сбросить имя бота на имя мувмента")),
-    strip(tool("Модель · "+x.model+"  ›",()=>ui("model",i),"Grow"),tool("Скины ›",()=>ui("skins",i))),
+    strip(tool("Модель · "+x.model+"  ›",()=>ui("model",i),"Grow"),tool("Оружие ›",()=>ui("skins",i))),
     strip(el("strong","","Сдвиг"),tool("−",()=>ui("shift",i,-6)),tool((x.offset/64).toFixed(2)+" с",()=>ui("offset",i,0),"","Сбросить"),tool("+",()=>ui("shift",i,6))),
     toggle("Смерть в конце",x.die,v=>ui("die",i,+v)),strip(el("strong","Grow","Положение пути"),tool("Сюда",()=>ui("here",i),"","Переместить путь к игроку"),tool("Исходное",()=>ui("reset",i),"","Сбросить путь к исходному")),strip(tool("← Сцена",back)));
 }
@@ -1268,7 +1286,7 @@ function scenePanel(m, root) {
     toggle("Столкновения",!!rows[4].sel,v=>ui("row",4,+v)));
   for (let i=7;i<rows.length-1;i++) {
     const r = rows[i];
-    const text=({"Configs":"Конфиги","Skins":"Скины","Demos":"Журнал демок","Paths":"Пути"})[r.t.replace(" ›","")]||r.t.replace(" ›","");
+    const text=({"Configs":"Конфиги","Skins":"Оружие","Demos":"Журнал демок","Paths":"Пути"})[r.t.replace(" ›","")]||r.t.replace(" ›","");
     const b=bound(text+"    ›",()=>{
       if(r.bind&&openedModule===r.bind){store("pin."+r.bind,false);send("cmd fm_click module close");}
       else ui("row",i);
@@ -1403,6 +1421,78 @@ function palette(root,r){
   root.append(tabs,field,hue,strip(hex,eye),strip(...rgb.flatMap((n,i)=>["RGB"[i],n])),
     label("Недавние",tool("Сбросить",()=>{store(key,[]);redraw();},"Tiny")),swatches,strip(tool(r?"← Wallhack":"← Интерфейс",()=>{paletteOpen=accentOpen=false;redraw();})));
 }
+const EQUIPMENT_SLOTS={1:"Основное",2:"Пистолет",3:"Нож",6:"Перчатки"};
+function equipmentOverview(m=screen) {
+  if(m?.view!=="skins"||m.rows[0]?.look?.section==="overview")return false;
+  const i=m.rows.findIndex(r=>r.t==="Equipment overview");
+  if(i<0)return false;ui("row",i);return true;
+}
+function equipmentPanel(m,root) {
+  const rows=m.rows,{look}=rows[0],items=rows[1],section=look.section;
+  const indexOf=t=>rows.findIndex(r=>r.t===t);
+  const tile=(name,action,selected,img,fallback)=> {
+    const b=tool(name,action,selected?"Active":"");
+    if(img)b.prepend(picture(img,fallback));
+    b.setAttribute("aria-pressed",String(!!selected));return b;
+  };
+  if(section==="overview"){
+    const folder=rows[2], target=rows[0];
+    root.append(label("Папка",dropdown(folder.opts,folder.sel,j=>ui("row",2,j))),
+      strip(dropdown(target.opts.map((name,i)=>i===0?"Игрок":name),target.sel,j=>ui("row",0,j))));
+    const agent=indexOf("Agent ›");
+    if(agent>=0){
+      const b=tool("Модель · "+look.model+"   ›",()=>ui("row",agent),"FaceRow Grow");
+      const img=el("img","Picture");img.src="https://fm.portraits/"+look.portrait+".png?2";b.prepend(img);
+      root.append(strip(b));
+    }
+    const choose=indexOf("Choose equipment");
+    function half(label, name, icon, fallback, arrow, action, neutral=false){
+      const b=tool("",action,"EquipmentHalf",label+": "+name);
+      b.setAttribute("aria-label",label+": "+name);
+      if(icon){const img=picture(icon,fallback);if(neutral)img.classList.add("EquipmentNeutral");b.append(img);}
+      const text=el("span","EquipmentWords");
+      text.append(el("small","",label),el("strong","",name));
+      b.append(text,el("span","EquipmentArrow",arrow));return b;
+    }
+    for(const entry of look.outfit){
+      const {index,name,skin,image,icon,group}=entry;
+      if(index<0){
+        const row=el("div","FaceRow EquipmentPassive");
+        if(icon)row.append(picture(icon));row.append(el("span","",name));root.append(row);continue;
+      }
+      const pair=el("div","EquipmentPair");pair.dataset.slot=String(group);
+      pair.append(half(EQUIPMENT_SLOTS[group]||"Предмет",name,icon,null,"⌄",()=>ui("row",choose,index),group===6),
+        half("Скин",skin||"Standard",image,icon,"›",()=>ui("row",1,index)));
+      root.append(pair);
+    }
+    const copy=indexOf("Копировать мои скины новым ботам");
+    if(copy>=0)root.append(toggle(rows[copy].t,rows[copy].on,()=>ui("row",copy)));
+    const ops=bar();
+    for(const [t,name] of [["Copy look","Копировать скины"],["Paste look","Вставить скины"],["Reset all","Сбросить всё"]]){
+      const i=indexOf(t);if(i>=0)ops.append(tool(name,()=>ui("row",i),rows[i].accent?"Danger Tiny":"Tiny"));
+    }
+    root.append(ops);return;
+  }
+  const replacement=indexOf("Replace weapon"), r=rows[replacement];
+  const heading=section==="replace"?(EQUIPMENT_SLOTS[r?.look?.slot]||look.item):"Скины · "+look.item;
+  const back=strip(tool("‹ Обзор",()=>equipmentOverview(m)),el("strong","",heading));back.classList.add("EquipmentBack");root.append(back);
+  if(section==="replace"){
+    const list=r?.opts?.map((t,i)=>({label:t,key:"equipment:"+t,actions:false,
+      make:()=>tile(t,()=>ui("row",replacement,i),i===r.sel,r.pictures?.[i])}))||[];
+    searchBox(m,root,list,true,false);return;
+  }
+  const first=indexOf("Standard");
+  if(first<0)return;
+  for(let i=3;i<first;i++){
+    const r=rows[i];
+    if(r.t==="Skin wear")root.append(label("Износ",el("span","Hint",r.val)),strip(range(0,r.opts.length-1,r.sel,j=>ui("row",i,j))));
+    else if(r.t.startsWith("StatTrak"))root.append(row(r,i+1,rows));
+  }
+  const prefix=items.opts[items.sel]+":";
+  const list=rows.slice(first).map((r,i)=>({label:r.t,key:prefix+r.t,
+    make:()=>tile(r.t,()=>ui("row",i+first),r.on,r.picture||look.itemIcon,r.picture?look.itemIcon:null)}));
+  searchBox(m,root,list,true);
+}
 function desktopPanel(m,root) {
   const rows=m.rows, item=i=>row(rows[i],i+1,rows);
   if(m.view==="scene") { scenePanel(m,root); return; }
@@ -1460,56 +1550,7 @@ function desktopPanel(m,root) {
     }
   } else {
     let start=0;
-    if(m.view==="skins"){
-      const st=state(m),items=rows[1],current=items.pictures?.[items.sel];
-      root.append(strip(dropdown(rows[0].opts,rows[0].sel,j=>{st.catalog=false;ui("row",0,j);})));
-      if(st.catalog)root.append(label("Скины предмета",dropdown(items.opts,items.sel,j=>{st.query="";ui("row",1,j);})));
-      start=2;
-      if(rows[start]?.t==="Skin folder"){
-        const folder=rows[start++];
-        root.prepend(label("Папка",dropdown(folder.opts,folder.sel,j=>ui("row",2,j))));
-      }
-      const overview=bar(),look=rows[0].look;
-      while(start<rows.length && rows[start].t!=="Standard"){
-        const i=start++,r=rows[i];
-        if(r.t==="Replace weapon"){
-          if(st.catalog&&r.opts?.length)root.append(label("Заменить оружие",dropdown(r.opts,r.sel,j=>{st.query="";ui("row",i,j);})));
-        }else if(r.t==="Skin wear"){
-          if(st.catalog)root.append(label("Износ",el("span","Hint",r.val)),strip(range(0,r.opts.length-1,r.sel,j=>ui("row",i,j))));
-        }
-        else if(r.t.startsWith("StatTrak")){if(st.catalog)root.append(item(i));}
-        else if(r.t==="Agent ›"&&look){
-          const b=tool("Модель · "+look.model+"   ›",()=>ui("row",i),"FaceRow Grow");
-          const img=el("img","Picture");img.src=`https://fm.portraits/${look.portrait}.png?2`;b.prepend(img);
-          if(!st.catalog)root.append(strip(b));
-        }
-        else if(r.t==="Копировать мои скины новым ботам"&&r.kind==="Toggle")
-          root.append(toggle(r.t,r.on,()=>ui("row",i)));
-        else if(r.kind==="Choice")overview.append(label(r.t,dropdown(r.opts,r.sel,j=>ui("row",i,j))));
-        else overview.append(tool(({"Copy look":"Копировать скины","Paste look":"Вставить скины","Agent ›":"Модель ›","Reset all":"Сбросить всё"})[r.t]||r.t,()=>ui("row",i),r.accent?"Danger Tiny":"Tiny"));
-      }
-      if(!st.catalog){
-        const outfit=look?.outfit||items.opts.flatMap((t,i)=>i===items.sel||t.startsWith("●")?[{index:i,name:t}]:[]);
-        for(const {index:i,name,skin,image} of outfit){
-          const b=i<0 ? el("div","Grow FaceRow",name+(skin&&skin!=="Standard"?" · "+skin:""))
-            : tool(name+(skin?" · "+skin:"")+"  ›",()=>{st.catalog=true;st.query="";if(i===items.sel)redraw();else ui("row",1,i);},"Grow FaceRow");
-          const pic=image||(i===items.sel?rows.slice(start).find(r=>r.on)?.picture:null);
-          if(pic||items.pictures?.[i])b.prepend(picture(pic||items.pictures[i],pic?items.pictures?.[i]:null));
-          root.append(strip(b));
-        }
-        root.append(strip(tool("Все скины  ›",()=>{st.catalog=true;redraw();},"Active")),overview);
-        return;
-      }
-      root.append(strip(tool("← Скины",()=>{st.catalog=false;redraw();})));
-      for(let i=start;i<rows.length;i++){
-        const r=rows[i];
-        records.push({label:r.t,key:items.opts[items.sel]+":"+r.t,make:()=>{
-          const b=tool(r.t,()=>ui("row",i),r.on?"Active":"");
-          if(current)b.prepend(picture(r.picture||current,r.picture?current:null));return b;
-        }});
-      }
-      searchBox(m,root,records,true);return;
-    }
+    if(m.view==="skins")return equipmentPanel(m,root);
     if(m.title.startsWith("Delete ")&&m.title.endsWith(".dem?")){
       root.append(el("div","Hint","Запись будет удалена из журнала и с диска."));
       root.append(strip(tool("Удалить демку",()=>ui("row",0),"Danger Grow")));
@@ -1622,7 +1663,7 @@ function render(m) {
   const active = document.activeElement;
   const editing = contents.contains(active) && active.matches(nativeEditor);
   const sameEditor = editing && active.dataset.fdInput && !m.closed && m.ask == null && screen && screen.ask == null &&
-    [m.title,m.view,m.module,m.folder,m.panel].every((v,i)=>v===[screen.title,screen.view,screen.module,screen.folder,screen.panel][i]);
+    stateKey(m)===stateKey(screen);
   const savedInput = sameEditor ? { key:active.dataset.fdInput, value:active.value, start:active.selectionStart,end:active.selectionEnd, track:active.dataset.fdTrack, submitted:active.dataset.fdSubmitted } : null;
   if(editing&&!savedInput&&!keyboard&&screen?.ask==null)send("release");
   if(screen?.panel==="timeline"&&(m.closed||m.ask!=null||stateKey(m)!==stateKey(screen)||m.map!==screen.map)){
@@ -1677,13 +1718,13 @@ function render(m) {
   const title = document.getElementById("title");
   const rows = document.getElementById("rows");
   // the same screen again (a switch flipped): no entrance
-  const viewId=[m.title,m.panel==="settings"?accentOpen?"accent":!!state(m).notifications:m.view==="wall"?paths:m.view==="skins"?!!state(m).catalog:""].join("|");
+  const viewId=[m.title,m.panel==="settings"?accentOpen?"accent":!!state(m).notifications:m.view==="wall"?paths:m.view==="skins"?m.rows[0]?.look?.section:""].join("|");
   const again = !changed && last === viewId;
   last = viewId;
-  const names={scene:"FakeDemo",movement:"Мувмент",context:"Мувмент",tools:"Инструменты",settings:"Настройки",timeline:"Таймлайн",group:"Правка",modelsT:"Модели",modelsCT:"Модели",skins:"Скины",wall:"Wallhack",palette:"Wallhack",demos:"Журнал демок",take:"Демка","Your configs":"Конфиги"};
+  const names={scene:"FakeDemo",movement:"Мувмент",context:"Мувмент",tools:"Инструменты",settings:"Настройки",timeline:"Таймлайн",group:"Правка",modelsT:"Модели",modelsCT:"Модели",skins:"Оружие",wall:"Wallhack",palette:"Wallhack",demos:"Журнал демок",take:"Демка","Your configs":"Конфиги"};
   if(panel.hidden||bindAt)brand=names[layout]||(layout.startsWith("Folders on ")?"Папки":"FakeDemo");
   document.querySelector(".Brand").textContent=panel.hidden||bindAt?brand:"Клавиши";
-  const caption=m.title==="New movement"?"Новый мувмент":/^Delete .+\?$/.test(m.title||"")?"Подтверждение удаления":m.title;
+  const caption=m.view==="skins"?(m.rows[0]?.look?.bot||"Игрок"):m.title==="New movement"?"Новый мувмент":/^Delete .+\?$/.test(m.title||"")?"Подтверждение удаления":m.title;
   title.textContent=" /  "+(layout==="palette"?"Цвета":layout==="scene"?m.map||m.folder:context||m.folder||caption);
   lazyPictures.disconnect();
   restoringEditor=!!savedInput;
@@ -1786,6 +1827,7 @@ if (host) {
       }
       if(accentOpen){accentOpen=false;redraw();return;}
       if(paletteOpen){paletteOpen=false;redraw();return;}
+      if(equipmentOverview())return;
       if(detail&&screen.view==="scene"&&!screen.panel){cancelClick();detail=context="";redraw();return;}
       if(screen.panel){send(`panel ${screen.panel} 0`);return;}
       send("cmd fm_back");return;

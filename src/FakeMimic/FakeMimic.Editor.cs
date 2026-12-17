@@ -134,7 +134,7 @@ public partial class FakeMimic
         {
             case "details": Run(p, pl => RecordingMenu(pl, name)); return;
             case "model": Run(p, pl => ModelCatalog(pl, name)); return;
-            case "skins": Run(p, pl => SkinsMenu(pl, name, modernBack: true)); return;
+            case "skins": Run(p, pl => SkinsMenu(pl, name)); return;
             case "botname" when names.Count == 1:
                 var source = MapDir;
                 Run(p, pl => AskText(pl, "Имя бота", (who, text) => {
