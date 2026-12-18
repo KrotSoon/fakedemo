@@ -232,5 +232,19 @@ SetText $SettingsFile '{"Plugins":false,"NetconPort":2121}'
 $s=Load-Settings
 Assert ($s.Plugins -eq $false -and $s.NetconPort -eq 2121) 'valid settings changed'
 $result.settingsTypeValidation=$true
+UseProfile 'migration'
+$legacy=TestDir 'migration/legacy'
+$null=TestDir 'migration/legacy/recordings/map'
+$null=TestDir 'migration/legacy/director/map'
+SetText "$legacy/recordings/map/m1.fmr" 'first'
+SetText "$legacy/director/map/takes.json" '[]'
+Import-OldData $legacy $s
+Import-OldData $legacy $s
+SetText "$Data/takes/map/takes.json" '[{"Demo":"new"}]'
+SetText "$legacy/recordings/map/m2.fmr" 'second'
+ExpectError { Import-OldData $legacy $s } 'migration conflict'
+Assert (-not (Test-Path "$Data/recordings/map/m2.fmr")) 'partial import before conflict'
+Assert ([IO.File]::ReadAllText("$Data/takes/map/takes.json") -eq '[{"Demo":"new"}]') 'journal overwritten'
+$result.migrationPreserved=$true
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Scratch 'results.json') -Encoding UTF8
 $result | ConvertTo-Json -Depth 5

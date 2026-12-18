@@ -1534,14 +1534,38 @@ function Plugins-Off($s) {
 }
 
 # old layout: FakeMimic data/<map>/<folder>/*.fmr + data/menu.txt, FakeDirector data/<map>/<folder>/takes.json
-function Import-OldData([string]$dir, [string]$plugin) {
-  $dst = if ($plugin -eq "FakeDirector") { Join-Path $Data "takes" } else { Join-Path $Data "recordings" }
-  New-Item -ItemType Directory -Force $dst | Out-Null
-  foreach ($i in Get-ChildItem $dir -Force) {
-    if ($i.Name -eq "menu.txt") { Copy-Item $i.FullName (Join-Path $Data "menu.txt") -Force }
-    else { Copy-Item $i.FullName $dst -Recurse -Force }
+function Import-OldData([string]$root, $settings) {
+  # Check the entire import before copying. A retry may find identical files.
+  $plan = @{}
+  foreach ($folder in 'recordings','director') {
+    $src = Join-Path $root $folder
+    if (-not (Test-Path -LiteralPath $src)) { continue }
+    $src = (Get-Item -LiteralPath $src).FullName
+    $dst = if ($folder -eq 'director') { Join-Path $Data 'takes' } else { Join-Path $Data 'recordings' }
+    foreach ($file in Get-ChildItem -LiteralPath $src -Force -File -Recurse) {
+      $rel = $file.FullName.Substring($src.Length + 1)
+      $target = if ($rel -eq 'menu.txt') { Join-Path $Data $rel } else { Join-Path $dst $rel }
+      if ($plan.ContainsKey($target)) { throw "two migration sources for $target" }
+      $plan[$target] = $file.FullName
+    }
   }
-  Log "old $plugin data copied to $dst"
+  $snap = Join-Path $root 'backup\keys_snapshot.vcfg'
+  if (Test-Path -LiteralPath $snap -PathType Leaf) {
+    $plan[(Join-Path $Data "backup\keys_$((Pick-Account $settings).Id).vcfg")] = $snap
+  }
+  foreach ($target in @($plan.Keys)) {
+    if (-not (Test-Path -LiteralPath $target)) { continue }
+    if (-not [IO.File]::Exists($target) -or
+        (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $plan[$target]).Hash) {
+      throw "migration conflict: $target already exists; no files imported"
+    }
+    $plan.Remove($target)
+  }
+  foreach ($target in $plan.Keys) {
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+    [IO.File]::Copy($plan[$target], $target, $false)
+  }
+  Log "migration: $($plan.Count) new files copied"
 }
 
 # ---------------- launch ----------------
@@ -2331,18 +2355,7 @@ if ($MyInvocation.InvocationName -ne '.') {
       "uninstall" { Plugins-Off $s; foreach ($f in ($CfgFiles | Where-Object { $_ -ne "gamemode_custom_server.cfg" })) { $p = Join-Path (Csgo $s) "cfg\$f"; if (Test-Path $p) { Remove-Item $p } }; Log "FakeDemo removed from CS2 (your data stays in $Data)" }
       "migrate"   {
         if (-not $From) { throw "usage: fakedemo.ps1 migrate -From <old fakedemo folder>" }
-        foreach ($p in @(@{ d = "recordings"; n = "FakeMimic" }, @{ d = "director"; n = "FakeDirector" })) {
-          $old = Join-Path $From $p.d
-          if (Test-Path $old) { Import-OldData $old $p.n }
-        }
-        # clean copy of the binds that make_unfake.ps1 kept
-        $snap = Join-Path $From "backup\keys_snapshot.vcfg"
-        if (Test-Path $snap) {
-          $dst = Join-Path $Data "backup\keys_$((Pick-Account $s).Id).vcfg"
-          New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
-          Copy-Item $snap $dst -Force
-          Log "clean binds copied to $dst"
-        }
+        Import-OldData $From $s
       }
       default     { throw "unknown command '$Command' (play, off, status, cfg, update, uninstall, migrate, on)" }
     }
