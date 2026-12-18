@@ -384,12 +384,12 @@ function clearDialogReply(){
   if(!dialogReply)return;
   clearTimeout(dialogReply.timer);dialogReply=null;
 }
-function waitDialogReply(){
+function waitDialogReply(revision){
   clearDialogReply();
   dialogReply={revision:screen?.revision,timer:setTimeout(()=>{
     clearDialogReply();
     // Recover the authoritative screen instead of sending a second submit.
-    send("cmd fm_back");
+    send("cmd fm_click ui_"+revision+"_back_0_-1");
   },2500)};
 }
 function rememberDialogAnchor(node){
@@ -422,7 +422,7 @@ function moveDialog(){
   box.style.transformOrigin=above?"center bottom":"center top";
 }
 function playDialog(box,out){
-  if(prefs.motion===2||document.hidden)return null;
+  if(prefs.motion===2)return null;
   const bounce=prefs.motion===1, far={opacity:0,transform:bounce?"translateY(14px) scale(.92)":"translateY(5px) scale(.985)"};
   const rest={opacity:1,transform:"none"};
   const frames=out?(bounce?[{...rest,offset:0},{opacity:1,transform:"translateY(-2px) scale(1.035)",offset:.30},{...far,offset:1}]:[rest,far]):[far,rest];
@@ -490,7 +490,13 @@ function closeDialog(accept,value,quiet=false){
     closingDialog=null;
     if(!quiet)(accept?d.accept:d.cancel)(value);
   };
-  if(effect)effect.finished.then(finish,finish);else finish();
+  if(effect){
+    // Occluded native tool windows can pause WebView animation ticks. Don't leave
+    // an already dismissed dialog or its action waiting for a visibility change.
+    const timer=setTimeout(finish,effect.effect.getTiming().duration+80);
+    const settled=()=>{clearTimeout(timer);finish();};
+    effect.finished.then(settled,settled);
+  }else finish();
   return true;
 }
 new ResizeObserver(moveDialog).observe(menu);
@@ -512,9 +518,9 @@ function receiveDialog(m){
   clearDialogReply();
   const cmd=op=>send("cmd fm_click ui_"+m.revision+"_"+op+"_0_-1");
   return openDialog(m.dialog,v=>{
-    waitDialogReply();
+    waitDialogReply(m.revision);
     if(m.dialog.Input)send("dialogText "+m.revision+" "+v);else cmd("contextAccept");
-  },()=>{waitDialogReply();cmd("back");},{server:m.revision});
+  },()=>{waitDialogReply(m.revision);cmd("back");},{server:m.revision});
 }
 
 let size = 0;   // -20..40 as in the plugin: zoom 0.4 .. 1.3 (the HUD stops at 0 = 0.7)
