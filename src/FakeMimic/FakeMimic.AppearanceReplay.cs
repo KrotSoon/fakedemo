@@ -123,6 +123,7 @@ public partial class FakeMimic
         var primary = original.NextPrimaryAttackTick;
         var secondary = original.NextSecondaryAttackTick;
         var pawnHandle = pawn.Handle;
+        var pawnSerial = pawn.EntityHandle.Raw;
         original.Remove(); // cosmetic refresh: never generate a world drop
         var handle = GiveItem(bot, name);
         if (handle == 0) return;
@@ -130,10 +131,14 @@ public partial class FakeMimic
         if (!fresh.IsValid) return;
         var raw = fresh.EntityHandle.Raw;
         if (look.Paint > 0) DressOwnedReplayGrant(bot, fresh, new(look.Paint, look.Wear, look.Stat));
-        fresh.Clip1 = clip;
-        fresh.ReserveAmmo[0] = reserve;
-        Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_iClip1");
-        Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_pReserveAmmo");
+        void RestoreAmmo()
+        {
+            fresh.Clip1 = clip;
+            fresh.ReserveAmmo[0] = reserve;
+            Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_iClip1");
+            Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_pReserveAmmo");
+        }
+        RestoreAmmo();
 
         void RestoreAttackTicks()
         {
@@ -143,23 +148,28 @@ public partial class FakeMimic
             Utilities.SetStateChanged(fresh, "CBasePlayerWeapon", "m_nNextSecondaryAttackTick");
         }
 
-        if (active && fresh.OwnerEntity.Value?.Handle == pawnHandle)
+        var owned = fresh.OwnerEntity.Value?.Handle == pawnHandle;
+        if (active && owned)
         {
             if (ws.ActiveWeapon.Value?.Handle != handle) SelectItem(ws, fresh);
             RestoreAttackTicks();
         }
-        else if (active)
+        else if (!active) RestoreAttackTicks();
+
+        // A grant can finish spawning with a full magazine after the immediate write.
+        // Only undo a refill on the same owned entity; never replace a spent round.
+        var index = (int)fresh.Index;
+        void CheckSpawn(bool first)
         {
-            // The grant may not appear in MyWeapons until the next tick.
-            Server.NextFrame(() =>
-            {
-                if (!bot.IsValid || !bot.PawnIsAlive || bot.PlayerPawn.Value is not { IsValid: true } now ||
-                    now.Handle != pawnHandle || !fresh.IsValid || fresh.EntityHandle.Raw != raw ||
-                    fresh.OwnerEntity.Value?.Handle != pawnHandle || now.WeaponServices is not { } live) return;
-                // Don't override a recorded switch to a different weapon in the meantime.
-                if (live.ActiveWeapon.Value?.Handle == handle) RestoreAttackTicks();
-            });
+            if (!bot.IsValid || !bot.PawnIsAlive || bot.PlayerPawn.Value is not { IsValid: true } now ||
+                now.EntityHandle.Raw != pawnSerial || now.WeaponServices is not { } live ||
+                Utilities.GetEntityFromIndex<CBasePlayerWeapon>(index) is not { IsValid: true } current ||
+                current.EntityHandle.Raw != raw || current.Handle != handle) return;
+            if (first) Server.NextFrame(() => CheckSpawn(false));
+            if (current.OwnerEntity.Value?.Handle != pawnHandle) return;
+            if (current.Clip1 > clip && current.ReserveAmmo[0] >= reserve) RestoreAmmo();
+            if (first && active && !owned && live.ActiveWeapon.Value?.Handle == handle) RestoreAttackTicks();
         }
-        else RestoreAttackTicks();
+        Server.NextFrame(() => CheckSpawn(true));
     }
 }
