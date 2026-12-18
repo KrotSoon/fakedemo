@@ -116,12 +116,7 @@ public class FakeDirector : BasePlugin
 
     static string MapTakes => Path.Combine(FakeDemoPaths.Takes, Server.MapName);
 
-    string LogPath(string map, string folder)
-    {
-        var d = Path.Combine(FakeDemoPaths.Takes, map, folder);
-        Directory.CreateDirectory(d);
-        return Path.Combine(d, "takes.json");
-    }
+    string LogPath(string map, string folder) => Path.Combine(FakeDemoPaths.Takes, map, folder, "takes.json");
 
     // the folder the Takes screens show: FakeMimic's current one until another is picked there
     string? _folder;
@@ -136,7 +131,8 @@ public class FakeDirector : BasePlugin
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             takes = JsonSerializer.Deserialize<List<TakeRecord>>(input)
                 ?? throw new InvalidDataException($"Invalid demo journal: {path}");
-            if (takes.Any(t => t == null || !TakeStorage.SafeDemo(t.Demo) || t.Bots == null || t.Note == null))
+            if (takes.Any(t => t == null || !TakeStorage.SafeDemo(t.Demo) || t.Note == null ||
+                t.Stars is < 0 or > 5 || t.Bots == null || t.Bots.Any(b => b == null)))
                 throw new InvalidDataException($"Invalid demo journal record: {path}");
         }
         catch (FileNotFoundException) { return new(); }
@@ -149,13 +145,20 @@ public class FakeDirector : BasePlugin
 
     List<TakeRecord> DisplayTakes(string path, out string? error)
     {
-        try { error = null; return Load(path); }
+        try
+        {
+            // Keep path failures inside the same error boundary as journal reads.
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            error = null;
+            return Load(path);
+        }
         catch (Exception ex) when (StorageFiles.IsFailure(ex))
         { error = ex.Message; return new(); }
     }
 
     void ChangeLog(string path, Action<List<TakeRecord>, StorageFiles> change) => TakeStorage.Locked(() =>
     {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var takes = Load(path);
         using var tx = new StorageFiles();
         change(takes, tx);
