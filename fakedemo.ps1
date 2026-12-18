@@ -932,17 +932,9 @@ function Vpk-Read([string]$dirFile, $entry) {
 
 # ---------------- skins list ----------------
 # skins.txt next to FakeMimic: what the skins menu offers, read out of the game's own files (pak01): weapon
-# paints come in pairs "[paint]weapon_x" (the cases' loot lists), knife and glove paints are not listed with
-# their items, so knives get the classic knife finishes plus those made for that knife (Lore, Autotronic...)
-# and gloves the paints named after them. Kept in Data until pak01 changes (a CS2 update).
-#   W  def weapon paint legacy name code   WN def weapon name        K def weapon name
-#   KP paint legacy name code [knife]      G  def name               GP paint gloveDef name code
-$KnifeFinishes = @(5, 12, 38, 40, 42, 43, 44, 59, 72, 77, 98, 143, 175, 409, 410, 411, 413, 414) + (415..421) + (568..572) +
-  @(578, 579, 580, 581, 582, 617, 618, 619, 735)
-# paint name part -> the knife it was made for
-$KnifeOwnPaint = [ordered]@{ "m9_bay" = "weapon_knife_m9_bayonet"; "bayonet" = "weapon_bayonet"; "flip" = "weapon_knife_flip"; "gut" = "weapon_knife_gut"
-  "karam" = "weapon_knife_karambit"; "bowie" = "weapon_knife_survival_bowie"; "butterfly" = "weapon_knife_butterfly"; "falchion" = "weapon_knife_falchion"
-  "huntsman" = "weapon_knife_tactical"; "push" = "weapon_knife_push"; "widow" = "weapon_knife_widowmaker" }
+# Gun pairs come from the case lists. Knife pairs come from shipped economy thumbnails and paint kit IDs,
+# not a shared allowlist: two knives can use different paint kits for the same display name.
+# KP: paint legacy name code knife preview-mask (light=1, medium=2, heavy=4).
 # glove paint name start -> gloves
 $GlovePaintOf = [ordered]@{ "bloodhound_hydra" = "studded_hydra_gloves"; "bloodhound" = "studded_bloodhound_gloves"; "operation10" = "studded_brokenfang_gloves"
   "glove_sport" = "sporty_gloves"; "sporty" = "sporty_gloves"; "glove_driver" = "slick_gloves"; "slick" = "slick_gloves"; "handwrap" = "leather_handwraps"
@@ -968,7 +960,7 @@ function Kv-Blocks([string[]]$lines, [string[]]$sections) {
 function Build-SkinsList($s) {
   $pak = Join-Path (Csgo $s) "pak01_dir.vpk"
   $cache = Join-Path $Data "skins.txt"
-  $stamp = "// pak01 $((Get-Item $pak).LastWriteTimeUtc.Ticks)"
+  $stamp = "// pak01 $((Get-Item $pak).LastWriteTimeUtc.Ticks) knife-thumbnails-v2"
   if ((Test-Path $cache) -and (Get-Content $cache -TotalCount 1) -eq $stamp) { return $cache }
   $u = New-Object Text.UTF8Encoding $false
   $ig = (Vpk-Entries $pak "txt" "scripts/items")["items_game"]
@@ -1003,17 +995,41 @@ function Build-SkinsList($s) {
     $out.Add("W`t$def`t$w`t$(& $kitLine $kit)")
     $weapons["kit/$kit"] = 1
   }
+  $knifeKeys = New-Object Collections.Generic.List[string]
   foreach ($id in $b.items.Keys | Where-Object { $_ -match '^\d+$' } | Sort-Object { [int]$_ }) {
     $it = $b.items[$id]
-    if ($it.prefab -eq "melee_unusual") { $out.Add("K`t$id`t$($it.name)`t$(& $itemName $it)") }
+    if ($it.prefab -eq "melee_unusual") {
+      $out.Add("K`t$id`t$($it.name)`t$(& $itemName $it)")
+      $knifeKeys.Add($it.name)
+    }
     elseif ($it.prefab -eq "hands_paintable") { $out.Add("G`t$id`t$(& $itemName $it)") }
   }
+  $thumbs = Vpk-Entries $pak "vtex_c" "panorama/images/econ/default_generated"
+  if (-not $thumbs.Count) { throw "Knife thumbnail catalog not found in pak01" }
+  $bands = @{ light = 1; medium = 2; heavy = 4 }
+  $byKnife = @{}
+  foreach ($knife in $knifeKeys) { $byKnife[$knife] = @{} }
+  $alternatives = ($knifeKeys | Sort-Object { -$_.Length } | ForEach-Object { [regex]::Escape($_) }) -join '|'
+  $pattern = [regex]::new('^(' + $alternatives + ')_([a-z0-9_-]+)_(light|medium|heavy)_png$')
+  foreach ($entry in $thumbs.Keys) {
+    $hit = $pattern.Match($entry)
+    if (-not $hit.Success) { continue }
+    $id = $kits[$hit.Groups[2].Value]
+    if ($null -eq $id -or [int]$id -le 0) { continue }
+    $pairs = $byKnife[$hit.Groups[1].Value]
+    $pairs[$id] = [int]$pairs[$id] -bor $bands[$hit.Groups[3].Value]
+  }
+  $countKnifePairs = 0
+  foreach ($knife in $knifeKeys) {
+    $pairs = $byKnife[$knife]
+    foreach ($id in $pairs.Keys | Sort-Object { [int]$_ }) {
+      $out.Add("KP`t$(& $kitLine $id)`t$knife`t$($pairs[$id])")
+      $countKnifePairs++
+    }
+  }
+  if (-not $countKnifePairs) { throw "No knife paint kits matched the shipped thumbnails" }
   foreach ($id in $b.paint_kits.Keys | Where-Object { $_ -match '^\d+$' } | Sort-Object { [int]$_ }) {
     $k = $b.paint_kits[$id]; $pn = $k.name
-    $own = @($KnifeOwnPaint.Keys | Where-Object { $pn -match "(^|_)$_(_|$)" })
-    # (a gun's paint may have "flip" or "push" in its name too)
-    if ($own.Count -and $pn -notmatch '^glove_' -and -not $weapons.ContainsKey("kit/$id")) { $out.Add("KP`t$(& $kitLine $id)`t$($KnifeOwnPaint[$own[0]])"); continue }
-    if ([int]$id -in $KnifeFinishes) { $out.Add("KP`t$(& $kitLine $id)`t"); continue }
     if ($k.vmt_path -like "*paints_gloves*" -or $pn -like "glove_*") {
       $g = @($GlovePaintOf.Keys | Where-Object { $pn.StartsWith($_) })
       if ($g.Count -and $defOf[$GlovePaintOf[$g[0]]]) { $out.Add("GP`t$id`t$($defOf[$GlovePaintOf[$g[0]]])`t$(& $name $k.description_tag)`t$pn") }

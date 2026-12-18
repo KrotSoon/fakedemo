@@ -128,7 +128,7 @@ public partial class FakeMimic
     // ---------------- the list (skins.txt) ----------------
 
     record SkinItem(ushort Def, string Weapon, string Name);
-    record SkinPaint(int Kit, string Name, string Code, string Only);   // Only: the one knife it was made for
+    record SkinPaint(int Kit, string Name, string Code, string Only, int PreviewMask = 0);   // Only: the one knife it was made for
 
     readonly List<SkinItem> _guns = new(), _knives = new(), _gloves = new();
     readonly Dictionary<ushort, List<SkinPaint>> _gunPaints = new(), _glovePaints = new();
@@ -156,7 +156,7 @@ public partial class FakeMimic
                     break;
                 case "K": _knives.Add(new(U(1), F(2), F(3))); break;
                 case "KP":
-                    _knifePaints.Add(new(I(1), F(3), F(4), F(5)));
+                    _knifePaints.Add(new(I(1), F(3), F(4), F(5), I(6)));
                     if (F(2) == "1") _legacyPaints.Add(I(1));
                     _paintNames[I(1)] = F(3);
                     break;
@@ -177,6 +177,14 @@ public partial class FakeMimic
         var list = paints.ToList();
         var twice = list.GroupBy(p => p.Name).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         return list.Select(p => (p, twice.Contains(p.Name) ? $"{p.Name} ({Variant(p.Code)})" : p.Name)).ToList();
+    }
+
+    static string KnifePreview(string weapon, SkinPaint paint, float wear)
+    {
+        // The game provides three preview bands, not the exact cosmetic pattern or seed.
+        var band = wear < .15f ? 1 : wear < .38f ? 2 : 4;
+        if ((paint.PreviewMask & band) == 0) return "";
+        return $"{weapon}_{paint.Code}_{(band == 1 ? "light" : band == 2 ? "medium" : "heavy")}";
     }
 
     static string Variant(string code)
@@ -684,6 +692,7 @@ public partial class FakeMimic
             var effectiveGloves = _gloves.Find(g => g.Def == set.Gloves);
             SkinItem? liveKnife = null;
             var liveKnifePaint = 0;
+            var liveKnifeWear = NewWear;
             var replayRunning = rec != null && _replays.Any(r => r.Name == rec && r.Running);
             if (owner?.PlayerPawn.Value is { IsValid: true } pawn)
             {
@@ -706,6 +715,7 @@ public partial class FakeMimic
                         {
                             liveKnife = heldKnife;
                             liveKnifePaint = w.FallbackPaintKit;
+                            liveKnifeWear = w.FallbackWear;
                         }
                     }
                     else if (!carried.Any(x => x.Def == def) && NonPaintedOutfit.TryGetValue(w.DesignerName, out var label))
@@ -719,15 +729,25 @@ public partial class FakeMimic
             if (pendingKnife != null && liveKnife != null && catalog.All(x => x.Def != liveKnife.Def))
                 catalog.Add(liveKnife);
             var shownKnife = pendingKnife != null ? liveKnife! : effectiveKnife;
-            AddOutfit(shownKnife, pendingKnife != null ? liveKnifePaint :
-                set.Knife == effectiveKnife.Def ? set.KnifePaint : -1, _knifePaints);
+            var shownKit = liveKnife != null ? liveKnifePaint :
+                set.Knife == effectiveKnife.Def ? set.KnifePaint : -1;
+            var shownWear = liveKnife != null ? liveKnifeWear : set.KnifeWear;
+            var knifePaints = _knifePaints.Where(k => k.Only == "" || k.Only == shownKnife.Weapon);
+            var shownFinish = Shown(knifePaints).FirstOrDefault(k => k.P.Kit == shownKit);
+            var knifeIndex = catalog.FindIndex(y => y.Def == shownKnife.Def);
+            var knifeLabel = shownKit <= 0 ? "Standard" :
+                shownFinish.P == null ? _paintNames.GetValueOrDefault(shownKit, $"Скин #{shownKit}") : shownFinish.Shown;
+            var preview = shownKit <= 0 ? shownKnife.Weapon :
+                shownFinish.P == null ? "" : KnifePreview(shownKnife.Weapon, shownFinish.P, shownWear);
+            outfit.Add((3, shownKnife.Weapon, new { index = knifeIndex, group = 3, name = shownKnife.Name,
+                skin = knifeLabel, icon = shownKnife.Weapon, image = preview }));
             AddOutfit(effectiveGloves, set.Gloves == effectiveGloves.Def ? set.GlovesPaint : -1, _glovePaints.GetValueOrDefault(effectiveGloves.Def));
             var listed = outfit.OrderBy(o => o.Slot).ThenBy(o => o.Item, StringComparer.Ordinal).Select(o => o.Row).ToList();
             var folders = Categories().ToList();
             var desktop = new List<MenuItem> {
                 new("Character", _ => { }) { Kind = ApiRowKind.Choice, Options = names.Prepend("Player").ToList(),
                     Look = new { model = ModelName(model), portrait = Portrait(string.IsNullOrEmpty(model) ? DefaultPortrait : model, side),
-                        outfit = listed, pendingKnife, section, bot = rec, item = item.Name, itemIcon = glove ? GlovePreview(item) : item.Weapon },
+                        outfit = listed, pendingKnife, section, knife, bot = rec, item = item.Name, itemIcon = glove ? GlovePreview(item) : item.Weapon },
                     Selected = rec == null ? 0 : names.IndexOf(rec) + 1,
                     Choose = (pl, i) => SkinsMenu(pl, i == 0 ? null : names[i - 1], item) },
                 new("Item", _ => { }) { Kind = ApiRowKind.Choice,
@@ -826,7 +846,8 @@ public partial class FakeMimic
             var paints = knife ? _knifePaints.Where(k => k.Only == "" || k.Only == item.Weapon)
                 : (glove ? _glovePaints : _gunPaints).GetValueOrDefault(item.Def) ?? new List<SkinPaint>();
             if (section == "paint" && item != defaultKnife) desktop.AddRange(Shown(paints).Select(x => new MenuItem(x.Shown, pl => Paint(pl, x.P.Kit)) {
-                On = kit == x.P.Kit, Picture = item.Weapon.Length == 0 ? "" : item.Weapon + "_" + x.P.Code + "_light" }));
+                On = kit == x.P.Kit, Picture = knife ? KnifePreview(item.Weapon, x.P, set.KnifeWear) :
+                    item.Weapon.Length == 0 ? "" : item.Weapon + "_" + x.P.Code + "_light" }));
             m = m with { Desktop = desktop, View = "skins", Module = "fm_open skins" };
         }
         Show(p, m);

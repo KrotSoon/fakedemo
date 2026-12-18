@@ -1472,7 +1472,7 @@ function equipmentPanel(m,root) {
       }
       const pair=el("div","EquipmentPair");pair.dataset.slot=String(group);
       pair.append(half(EQUIPMENT_SLOTS[group]||"Предмет",name,icon,null,"⌄",()=>ui("row",choose,index),group===6),
-        half("Скин",skin||"Standard",image,icon,"›",()=>ui("row",1,index)));
+        half("Скин",skin||"Standard",image,group===3?null:icon,"›",()=>ui("row",1,index)));
       root.append(pair);
       if(group===3&&look.pendingKnife)
         root.append(el("div","Hint","Со следующего запуска: "+look.pendingKnife));
@@ -1502,7 +1502,8 @@ function equipmentPanel(m,root) {
   }
   const prefix=items.opts[items.sel]+":";
   const list=rows.slice(first).map((r,i)=>({label:r.t,key:prefix+r.t,
-    make:()=>tile(r.t,()=>ui("row",i+first),r.on,r.picture||look.itemIcon,r.picture?look.itemIcon:null)}));
+    make:()=>tile(r.t,()=>ui("row",i+first),r.on,
+      r.picture||(!look.knife||r.t==="Standard"?look.itemIcon:null),!look.knife&&r.picture?look.itemIcon:null)}));
   searchBox(m,root,list,true);
 }
 function desktopPanel(m,root) {
