@@ -233,7 +233,8 @@ public partial class FakeMimic
         {
             var s = new SkinSet();
             float? all = null;   // "wear=" of the first version: one wear for everything
-            float F(string t) => float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) ? x : NewWear;
+            float F(string t) => float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var x)
+                && x is >= 0 and <= 1 ? x : NewWear;
             foreach (var part in text.Split(';', StringSplitOptions.RemoveEmptyEntries))
             {
                 var kv = part.Split('=', 2);
@@ -490,7 +491,15 @@ public partial class FakeMimic
     };
     const float NewWear = 0.01f;
 
-    static int WearIndex(float wear) => Math.Max(0, Array.FindIndex(Wears, w => Math.Abs(w.Wear - wear) < 0.001f));
+    // Imported finishes can have any wear within a grade, not just the menu preset.
+    static int WearIndex(float wear) => wear switch
+    {
+        < 0.07f => 0,
+        < 0.15f => 1,
+        < 0.38f => 2,
+        < 0.45f => 3,
+        _ => 4,
+    };
 
     // StatTrak: Off / On, and the number on the counter (asked when it is switched on or the value is clicked)
     MenuItem StatRow(int stat, Action<CCSPlayerController, int> set) => new("StatTrak™", _ => { })
