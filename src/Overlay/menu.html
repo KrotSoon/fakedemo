@@ -1546,6 +1546,13 @@ function desktopPanel(m,root) {
   }
   if(m.view==="demos"){
     root.append(strip(...[0,1].map(i=>dropdown(rows[i].opts,rows[i].sel,j=>ui("row",i,j)))));
+    // A journal read error is a single info row, without rating or demo actions.
+    if(rows[2]?.kind==="Info"){
+      const notice=el("div","Hint",rows[2].t);
+      notice.style.overflowWrap="anywhere";
+      root.append(notice);
+      return;
+    }
     for(let start=2;start<rows.length;){
       const i=start, r=rows[i], removable=rows[i+5]?.t==="Delete demo…";
       const key="demo:"+rows[0].opts[0]+r.t.replace(/★/g,"");
