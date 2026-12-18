@@ -150,7 +150,8 @@ public class Recording
         }
         else if (magic != MagicV1) throw new InvalidDataException($"{path}: not a FakeMimic recording");
         var rec = new Recording { Team = r.ReadInt32() };
-        for (int i = r.ReadInt32(); i > 0; i--) rec.Weapons.Add(r.ReadString());
+        // Even an empty BinaryWriter string needs one length byte.
+        for (int i = ReadCount(r, 1); i > 0; i--) rec.Weapons.Add(r.ReadString());
         rec.Ticks = Read<ReplayTick>(r);
         rec.Subs = legacySubticks ? ReadLegacySubticks(r) : Read<SubtickMove>(r);
         rec.Commands = Read<ReplayCommandFrame>(r);
@@ -158,7 +159,7 @@ public class Recording
         {
             var mark = r.ReadString();
             if (mark == BuysMark)
-                for (int i = r.ReadInt32(); i > 0; i--) rec.Buys.Add((r.ReadInt32(), r.ReadString()));
+                for (int i = ReadCount(r, 5); i > 0; i--) rec.Buys.Add((r.ReadInt32(), r.ReadString()));
             else if (mark == HistoryMark)
             {
                 int count = r.ReadInt32();
@@ -168,7 +169,7 @@ public class Recording
             }
             else if (mark == HealthMark) (rec.Health, rec.Armor) = (r.ReadInt32(), r.ReadInt32());
             else if (mark == AmmoMark)
-                for (int i = r.ReadInt32(); i > 0; i--)
+                for (int i = ReadCount(r, 9); i > 0; i--)
                     rec.StartingAmmo[r.ReadString()] = new(r.ReadInt32(), r.ReadInt32());
             else if (mark == "GUNS")
             {
