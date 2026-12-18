@@ -390,6 +390,7 @@ public partial class FakeMimic : BasePlugin
             _looping = _starting = false;
             _loopRound = null;
             _botSkins.Clear();
+            _gloveOverrides.Clear();
             _modGiven.Clear();
             _modOf.Clear();
             _recName = null; _recPlayer = null; _recBuys = null; (_overwrite, _parked) = (null, null);

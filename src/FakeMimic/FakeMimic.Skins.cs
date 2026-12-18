@@ -1,4 +1,4 @@
-﻿// Skins: weapon paints, knives, gloves (and the agent for the player; bots have theirs in "Play on a bot"),
+// Skins: weapon paints, knives, gloves (and the agent for the player; bots have theirs in "Play on a bot"),
 // inside the fake session only (-insecure). The player's choice is Documents\FakeDemo\skins_you.txt, a bot's is
 // in the recording's .fme (skins=...), like its model.
 // How CS2 takes them (the method of cs2-WeaponPaints, written anew here): the item gets an own item id, the paint
@@ -106,23 +106,81 @@ public partial class FakeMimic
         item.EntityQuality = 3;   // the star of a knife
     }
 
-    void PutGloves(CCSPlayerController p, SkinSet set)
+    // Track only items created by FakeDemo; don't clear an engine/inventory item on a default selection.
+    readonly Dictionary<uint, ulong> _gloveOverrides = new();
+
+    static void PublishGloveAppearance(CCSPlayerPawn pawn, bool custom)
     {
-        if (set.Gloves == 0 || p.PlayerPawn.Value is not { IsValid: true } pawn) return;
-        var item = pawn.EconGloves;
-        item.NetworkedDynamicAttributes.Attributes.RemoveAll();
-        item.AttributeList.Attributes.RemoveAll();
-        // the game redraws gloves only when the model changes: in third person for a moment, then back
-        AddTimer(0.08f, () =>
+        pawn.AcceptInput("SetBodygroup", value: custom ? "first_or_third_person,1" : "first_or_third_person,0");
+        unchecked { pawn.EconGlovesChanged++; }
+        Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_nEconGlovesChanged");
+    }
+
+    void RefreshGloveView(CCSPlayerController player, CCSPlayerPawn pawn)
+    {
+        // The local viewmodel caches the old hand mesh until a different slot is equipped.
+        // Never inject a weapon switch into a recorded movement, take or bot playback.
+        if (player.IsBot || _recName != null || _take != null ||
+            pawn.WeaponServices is not { } ws || ws.ActiveWeapon.Value is not { IsValid: true } active)
+            return;
+        var oldSlot = WeaponSlot(active.DesignerName);
+        if (oldSlot is < 1 or > 3) return;
+        var next = ws.MyWeapons.Select(h => h.Value).FirstOrDefault(w => w is { IsValid: true } &&
+            WeaponSlot(w.DesignerName) is >= 1 and <= 3 && WeaponSlot(w.DesignerName) != oldSlot);
+        if (next == null) return;
+        var original = active.Handle;
+        var alternate = next.Handle;
+        player.ExecuteClientCommand("slot" + WeaponSlot(next.DesignerName));
+        AddTimer(0.1f, () =>
         {
-            if (!p.IsValid || !pawn.IsValid) return;
-            item.ItemDefinitionIndex = set.Gloves;
-            NewItemId(item);
-            PaintItem(item, set.GlovesPaint, 0, set.GlovesWear);
-            item.Initialized = true;
-            pawn.AcceptInput("SetBodygroup", value: "first_or_third_person,0");
-            AddTimer(0.2f, () => { if (pawn.IsValid) pawn.AcceptInput("SetBodygroup", value: "first_or_third_person,1"); });
-        });
+            if (!player.IsValid || !pawn.IsValid || player.PlayerPawn.Value?.Handle != pawn.Handle ||
+                _recName != null || _take != null || pawn.WeaponServices is not { } current ||
+                current.ActiveWeapon.Value?.Handle != alternate ||
+                !current.MyWeapons.Any(h => h.Value is { IsValid: true } w && w.Handle == original))
+                return;
+            player.ExecuteClientCommand("slot" + oldSlot);
+        }, CounterStrikeSharp.API.Modules.Timers.TimerFlags.STOP_ON_MAPCHANGE);
+    }
+
+    void PutGloves(CCSPlayerController p, SkinSet set, bool refreshView = false)
+    {
+        if (!p.PawnIsAlive || p.PlayerPawn.Value is not { IsValid: true } pawn) return;
+        var item = pawn.EconGloves;
+        var handle = pawn.EntityHandle.Raw;
+        if (set.Gloves == 0)
+        {
+            if (!_gloveOverrides.TryGetValue(handle, out var own)) return;
+            _gloveOverrides.Remove(handle);
+            if (item.ItemID != own)
+            {
+                if (item.ItemDefinitionIndex == 0) PublishGloveAppearance(pawn, custom: false);
+                return;
+            }
+            item.NetworkedDynamicAttributes.Attributes.RemoveAll();
+            item.AttributeList.Attributes.RemoveAll();
+            item.ItemDefinitionIndex = 0;
+            item.ItemID = item.ItemIDLow = item.ItemIDHigh = 0;
+            item.Initialized = false;
+            PublishGloveAppearance(pawn, custom: false);
+            if (refreshView) RefreshGloveView(p, pawn);
+            return;
+        }
+        // Invalidate the previous mesh before publishing the replacement.
+        pawn.AcceptInput("SetBodygroup", value: "first_or_third_person,0");
+        item.ItemDefinitionIndex = set.Gloves;
+        NewItemId(item);
+        PaintItem(item, set.GlovesPaint, 0, set.GlovesWear);
+        item.Initialized = true;
+        var id = item.ItemID;
+        _gloveOverrides[handle] = id;
+        AddTimer(0.2f, () =>
+        {
+            if (!p.IsValid || !pawn.IsValid || p.PlayerPawn.Value?.Handle != pawn.Handle ||
+                !_gloveOverrides.TryGetValue(handle, out var current) || current != id || pawn.EconGloves.ItemID != id)
+                return;
+            PublishGloveAppearance(pawn, custom: true);
+            if (refreshView) RefreshGloveView(p, pawn);
+        }, CounterStrikeSharp.API.Modules.Timers.TimerFlags.STOP_ON_MAPCHANGE);
     }
 
     // ---------------- the list (skins.txt) ----------------
@@ -340,7 +398,7 @@ public partial class FakeMimic
         RegisterEventHandler<EventPlayerSpawn>((ev, _) =>
         {
             // bots get theirs from Go(), with the recording's model
-            if (ev.Userid is { IsValid: true, IsBot: false } p) AddTimer(ModelDelay, () => { if (p.IsValid) { PutGloves(p, _you); PutAgent(p); } });
+            if (ev.Userid is { IsValid: true, IsBot: false } p) AddTimer(ModelDelay, () => { if (p.IsValid) { PutAgent(p); PutGloves(p, _you); } });
             return HookResult.Continue;
         });
     }
@@ -422,7 +480,7 @@ public partial class FakeMimic
     void ApplySkins(CCSPlayerController bot, RecordingEdits e)
     {
         if (!bot.IsValid) return;
-        if (string.IsNullOrEmpty(e.Skins)) { _botSkins.Remove(bot.EntityHandle.Raw); return; }
+        if (string.IsNullOrEmpty(e.Skins)) { _botSkins.Remove(bot.EntityHandle.Raw); PutGloves(bot, new SkinSet()); return; }
         var set = _botSkins[bot.EntityHandle.Raw] = SkinSet.Parse(e.Skins);
         PutGloves(bot, set);
     }
@@ -463,7 +521,7 @@ public partial class FakeMimic
         {
             if (p is not { IsValid: true, PawnIsAlive: true }) continue;
             if (rec != null) ApplySkins(p, EditsOf(rec));
-            if (gloves) PutGloves(p, SetOf(p) ?? new SkinSet());
+            else if (gloves) PutGloves(p, _you, refreshView: true);
             var weapons = p.PlayerPawn.Value?.WeaponServices?.MyWeapons.Select(h => h.Value).Where(w => w is { IsValid: true } && which(w!)).ToList();
             foreach (var w in weapons ?? new()) Regive(p, w!);
         }
