@@ -63,7 +63,15 @@ public partial class FakeMimic
 
     object SceneRow(string name)
     {
-        var e = EditsOf(name);
+        RecordingEdits e;
+        try { e = EditsOf(name); }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is FormatException)
+        {
+            // Preview only: never replace unreadable edits with defaults on disk.
+            return new { name, identity = (string?)null, team = AssignedTeamIndex(name), offset = 0,
+                die = false, duration = 0, equipment = Array.Empty<string>(), cursor = (int?)null,
+                model = "Invalid .fme", portrait = "" };
+        }
         var team = AssignedTeamIndex(name);
         var equipment = new List<string>();
         var path = PathOf(name);

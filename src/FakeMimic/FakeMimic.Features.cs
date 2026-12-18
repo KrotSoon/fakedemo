@@ -40,10 +40,15 @@ public class RecordingEdits
             var kv = line.Split('=', 2);
             if (kv.Length != 2) continue;
             var v = kv[1].Trim();
-            float F() => float.Parse(v, System.Globalization.CultureInfo.InvariantCulture);
+            float F() => float.TryParse(v, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var value) && float.IsFinite(value)
+                ? value : throw new FormatException($"Invalid {kv[0]} in {Path.GetFileName(path)}");
             switch (kv[0].Trim())
             {
-                case "offset": e.OffsetTicks = int.Parse(v); break;
+                case "offset":
+                    if (!int.TryParse(v, out e.OffsetTicks))
+                        throw new FormatException($"Invalid offset in {Path.GetFileName(path)}");
+                    break;
                 case "dx": e.Dx = F(); break;
                 case "dy": e.Dy = F(); break;
                 case "dz": e.Dz = F(); break;

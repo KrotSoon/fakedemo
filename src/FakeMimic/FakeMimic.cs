@@ -2224,6 +2224,7 @@ public partial class FakeMimic : BasePlugin
         _menu = null;
         ClearTextPrompt();
         try { action(p); }
+        catch (FormatException ex) { Say(p, ex.Message); MainMenu(p); }
         finally { _picking = null; _pickedMenu = null; }
         if (_menu == null) CloseMenu(p);
     }
