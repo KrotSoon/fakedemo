@@ -93,6 +93,14 @@ public partial class FakeMimic
         var op = a[2];
         if (op == "loop" && m.Main) { SetLoop(!_loop); RefreshScene(p); return; }
         if (op == "back") { CmdDesktopBack(p, m); return; }
+        if (op == "contextAccept")
+        {
+            if (m.Dialog is not { Input: null } dialog) return;
+            var rows = m.Desktop ?? m.Items;
+            if (dialog.Row >= 0 && dialog.Row < rows.Count && rows[dialog.Row].Kind != ApiRowKind.Info)
+                Run(p, rows[dialog.Row].Pick);
+            return;
+        }
         if (op == "folderDelete")
         {
             if (m.Desktop != null && int.TryParse(a[3], out int i) && i >= 0 && i < m.Desktop.Count
@@ -140,14 +148,16 @@ public partial class FakeMimic
                 Run(p, pl => AskText(pl, "Имя бота", (who, text) => {
                     if (source == MapDir) ChangeMovementBotName(who, name, text);
                     else { Say(who, "Folder changed"); MainMenu(who); }
-                }, raw: true));
+                }, raw: true, dialog: new($"Имя бота в «{name}»", "Сохранить", "Имя мувмента не изменится.",
+                    Value: string.IsNullOrEmpty(EditsOf(name).BotName) ? name : EditsOf(name).BotName, Input: "text")));
                 return;
             case "botnameclear" when names.Count == 1:
                 ChangeMovementBotName(p, name, "");
                 return;
             case "rec": Run(p, pl => ReRecord(pl, name)); return;
             case "rename":
-                Run(p, pl => AskText(pl, "New name", (who, text) => { Say(who, Rename(name, text)); MainMenu(who); }));
+                Run(p, pl => AskText(pl, "New name", (who, text) => { Say(who, Rename(name, text)); MainMenu(who); },
+                    dialog: new("Переименовать мувмент", "Сохранить", Value: name, Input: "name")));
                 return;
             case "duplicate":
                 var copy = NextName();
@@ -174,6 +184,7 @@ public partial class FakeMimic
                 break;
             case "delete":
                 var folder = MapDir;
+                Action<CCSPlayerController> cancelDelete = _menu is { } deletionSource ? who => Show(who, deletionSource) : MainMenu;
                 Run(p, pl => Show(pl, new Menu(names.Count == 1 ? $"Delete {name}?" : $"Delete {names.Count} movements?", new() {
                     new(names.Count == 1 ? "Delete movement" : $"Delete {names.Count} movements", who => {
                         if (folder != MapDir) { Say(who, "Folder changed, nothing deleted"); MainMenu(who); return; }
@@ -185,7 +196,9 @@ public partial class FakeMimic
                         }
                         MainMenu(who);
                     }, Accent: true)
-                }, Back: MainMenu)));
+                }, Back: cancelDelete)
+                { Dialog = new(names.Count == 1 ? $"Удалить «{name}»?" : $"Удалить мувменты ({names.Count})?",
+                    "Удалить", $"Папка: {_category}.", Danger: true, Enter: names.Count == 1) }));
                 return;
             case "team" when value is 0 or 1:
                 foreach (var n in names) AssignDefaultBot(p, n, value == 0 ? "t" : "ct", fromList: true);

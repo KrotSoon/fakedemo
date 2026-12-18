@@ -290,6 +290,9 @@ public record ApiReplay(string Name, int BotSlot, int Team, IReadOnlyList<System
     public IReadOnlyList<System.Numerics.Vector3>? TickPositions { get; init; }
 }
 
+public sealed record ApiContextDialog(string Title, string Action, string? Body = null, string? Value = null,
+    string? Input = null, int Row = 0, bool Danger = false, bool Enter = false);
+
 public interface IFakeMimicApi
 {
     const string Capability = "fakemimic:api";
@@ -364,4 +367,8 @@ public interface IFakeMimicApi
 
     /// The player's next chat line (any text, kept out of the chat) goes to then; empty cancels.
     void Ask(CCSPlayerController player, string prompt, Action<CCSPlayerController, string> then);
+    void AskContext(CCSPlayerController player, string prompt, ApiContextDialog dialog, Action<CCSPlayerController, string> then) =>
+        Ask(player, prompt, then);
+    void ShowContext(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> rows,
+        Action<CCSPlayerController> back, ApiContextDialog dialog) => ShowMenu(player, title, rows, back);
 }

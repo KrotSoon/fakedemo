@@ -94,6 +94,14 @@ public partial class FakeMimic
 
         static List<MenuItem> Rows(IReadOnlyList<ApiMenuItem> items) => items.Take(8).Select(FromApi).ToList();
 
+        public void AskContext(CCSPlayerController player, string prompt, ApiContextDialog dialog, Action<CCSPlayerController, string> then) =>
+            plugin.AskText(player, prompt, then, raw: true, dialog: dialog);
+
+        public void ShowContext(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> rows,
+            Action<CCSPlayerController> back, ApiContextDialog dialog) =>
+            plugin.Show(player, new Menu(title, Rows(rows), Back: back)
+            { View = "list", Desktop = Rows(rows), Dialog = dialog });
+
         public bool DesktopAvailable => plugin.Overlay;
         public void ShowDesktop(CCSPlayerController player, string title, IReadOnlyList<ApiMenuItem> hud,
             Action<CCSPlayerController> back, string view, IReadOnlyList<ApiMenuItem> desktop) =>

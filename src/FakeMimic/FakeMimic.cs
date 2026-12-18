@@ -1591,6 +1591,7 @@ public partial class FakeMimic : BasePlugin
         public List<MenuItem>? Desktop { get; init; }
         public string[]? Names { get; init; }
         public int Revision { get; init; }
+        public ApiContextDialog? Dialog { get; init; }
     }
     int _revision;
     Menu? _companion;
@@ -1781,6 +1782,7 @@ public partial class FakeMimic : BasePlugin
         return System.Text.Json.JsonSerializer.Serialize(new
         {
             title = Plain(m.Title),
+            dialog = !prime && !companion ? m.Dialog : null,
             module = m.Module, companion, view = m.View, revision = m.Revision,
             scene = prime ? new object[] { new { name = "", team = 0, offset = 0, die = false, duration = 0,
                 equipment = new List<string>(), cursor = (int?)0, model = "", portrait = "" } } : m.Names?.Select(SceneRow),
@@ -2235,7 +2237,7 @@ public partial class FakeMimic : BasePlugin
 
     // In the menu window the question is a screen of its own with a text field (Enter sends fm_text); in
     // the HUD the answer is typed in chat
-    void AskText(CCSPlayerController p, string prompt, Action<CCSPlayerController, string> then, bool raw = false)
+    void AskText(CCSPlayerController p, string prompt, Action<CCSPlayerController, string> then, bool raw = false, ApiContextDialog? dialog = null)
     {
         var source = _pickedMenu;
         void Return(CCSPlayerController pl)
@@ -2246,7 +2248,7 @@ public partial class FakeMimic : BasePlugin
         void Cancel(CCSPlayerController pl) { Say(pl, "cancelled"); Return(pl); }
 
         SetTextPrompt(prompt, then, raw, Return);
-        Show(p, new Menu(prompt, new List<MenuItem> { new("Cancel", Cancel) }, Back: Cancel));
+        Show(p, new Menu(prompt, new List<MenuItem> { new("Cancel", Cancel) }, Back: Cancel) { Dialog = dialog });
         if (!Overlay) Say(p, prompt + " (type it in chat, empty = cancel)");
     }
 
@@ -2270,6 +2272,15 @@ public partial class FakeMimic : BasePlugin
     {
         if (_awaitText == null || (caller ?? LocalHuman()) is not { } p) return;
         Answer(p, cmd.ArgString.Trim().Trim('"').Trim());
+    }
+
+    [ConsoleCommand("fm_dialogtext", "fm_dialogtext <revision> <text>")]
+    public void CmdDialogText(CCSPlayerController? caller, CommandInfo cmd)
+    {
+        if (!_inOverlay || _awaitText == null || _menu?.Dialog?.Input == null ||
+            !int.TryParse(cmd.ArgByIndex(1), out var revision) || revision != _menu.Revision ||
+            (caller ?? LocalHuman()) is not { } p) return;
+        Answer(p, cmd.ArgByIndex(2).Trim());
     }
 
     void Answer(CCSPlayerController p, string text)
@@ -2453,7 +2464,8 @@ public partial class FakeMimic : BasePlugin
 
     void NewFolder(CCSPlayerController p, Action<CCSPlayerController> back) =>
         AskText(p, "folder name (one moment = one folder)",
-            (pl, n) => { if (SetFolder(n, pl)) Say(pl, $"folder: {n}"); back(pl); });
+            (pl, n) => { if (SetFolder(n, pl)) Say(pl, $"folder: {n}"); back(pl); },
+            dialog: new("Новая папка", "Создать", Input: "name"));
 
     // a name is optional: 1 records under the next free default name (m1, m2, ...), or a name typed in
     // chat while this screen is open starts the recording under that name
@@ -2471,7 +2483,7 @@ public partial class FakeMimic : BasePlugin
         {
             new($"Record as '{name}'", pl => Record(pl, name)),
             new("← Back", MainMenu),
-        }));
+        }, Back: MainMenu) { Dialog = new("Новый мувмент", "Начать запись", Value: name, Input: "name") });
         Say(p, Overlay ? $"1 = record as '{name}', or type a name above" : $"1 = record as '{name}', or type your own name in chat");
     }
 
@@ -2482,7 +2494,7 @@ public partial class FakeMimic : BasePlugin
     {
         Say(pl, RenameFolder(name, n));
         CategoriesMenu(pl, page);
-    });
+    }, dialog: new("Переименовать папку", "Сохранить", Value: name, Input: "name"));
 
     string RenameFolder(string from, string to)
     {
@@ -2547,7 +2559,7 @@ public partial class FakeMimic : BasePlugin
                 CategoriesMenu(pl, page);
             }, Accent: true),
             new("← Back", back),
-        }, Back: back));
+        }, Back: back) { Dialog = new($"Удалить «{name}»?", "Удалить папку", $"Мувментов в папке: {count}. Демки останутся.", Danger: true) });
     }
 
     string DeleteFolder(string name)
@@ -2659,8 +2671,18 @@ public partial class FakeMimic : BasePlugin
                 var renamed = Rename(name, n, out var result);
                 Say(pl2, result);
                 RecordingMenu(pl2, renamed ? n : name);
-            })),
-            new("Delete", pl => { Say(pl, Delete(name)); RecordingsMenu(pl); }, Accent: true),
+            }, dialog: new("Переименовать мувмент", "Сохранить", Value: name, Input: "name"))),
+            new("Delete", pl =>
+            {
+                if (!Overlay) { Say(pl, Delete(name)); RecordingsMenu(pl); return; }
+                var folder = MapDir;
+                Show(pl, new Menu($"Delete {name}?", new() { new("Delete movement", who =>
+                {
+                    if (folder == MapDir) Say(who, Delete(name));
+                    RecordingsMenu(who);
+                }, Accent: true) }, Back: who => RecordingMenu(who, name))
+                { Dialog = new($"Удалить «{name}»?", "Удалить", $"Папка: {_category}.", Danger: true, Enter: true) });
+            }, Accent: true),
         }, Back: RecordingsMenu));
     }
 

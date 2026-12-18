@@ -566,7 +566,10 @@ public partial class FakeMimic
         Choose = (pl, i) =>
         {
             if (i == 0) { set(pl, -1); return; }
-            AskText(pl, "kills on the counter (0-999999)", (pl2, t) => set(pl2, int.TryParse(t, out var n) ? Math.Clamp(n, 0, 999999) : 0));
+            AskText(pl, "kills on the counter (0-999999)", (pl2, t) =>
+                set(pl2, int.TryParse(t, out var n) ? Math.Clamp(n, 0, 999999) : 0),
+                dialog: new("Счётчик StatTrak™", "Сохранить", "Целое число от 0 до 999 999.",
+                    Value: Math.Max(0, stat).ToString(System.Globalization.CultureInfo.InvariantCulture), Input: "number"));
         },
     };
 
