@@ -1474,6 +1474,8 @@ function equipmentPanel(m,root) {
       pair.append(half(EQUIPMENT_SLOTS[group]||"Предмет",name,icon,null,"⌄",()=>ui("row",choose,index),group===6),
         half("Скин",skin||"Standard",image,icon,"›",()=>ui("row",1,index)));
       root.append(pair);
+      if(group===3&&look.pendingKnife)
+        root.append(el("div","Hint","Со следующего запуска: "+look.pendingKnife));
     }
     const copy=indexOf("Копировать мои скины новым ботам");
     if(copy>=0)root.append(toggle(rows[copy].t,rows[copy].on,()=>ui("row",copy)));

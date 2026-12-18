@@ -682,6 +682,9 @@ public partial class FakeMimic
             foreach (var gun in carried) AddOutfit(gun, set.Guns.GetValueOrDefault(gun.Def), _gunPaints.GetValueOrDefault(gun.Def));
             var effectiveKnife = _knives.Find(k => k.Def == set.Knife);
             var effectiveGloves = _gloves.Find(g => g.Def == set.Gloves);
+            SkinItem? liveKnife = null;
+            var liveKnifePaint = 0;
+            var replayRunning = rec != null && _replays.Any(r => r.Name == rec && r.Running);
             if (owner?.PlayerPawn.Value is { IsValid: true } pawn)
             {
                 if (pawn.WeaponServices is { } ws) foreach (var handle in ws.MyWeapons)
@@ -690,21 +693,41 @@ public partial class FakeMimic
                     var def = w.AttributeManager.Item.ItemDefinitionIndex;
                     if (!heldDefs.Add(def)) continue;
                     if (IsKnife(w.DesignerName) && SplitItem(ItemOf(w)).Sub == null)
-                        effectiveKnife ??= _knives.Find(x => x.Def == def) ?? defaultKnife;
+                    {
+                        var heldKnife = _knives.Find(x => x.Def == def) ?? (def switch
+                        {
+                            42 => new SkinItem(42, "weapon_knife", "Стандартный нож"),
+                            59 => new SkinItem(59, "weapon_knife_t", "Стандартный нож"),
+                            _ => null,
+                        });
+                        effectiveKnife ??= heldKnife ?? defaultKnife;
+                        if (replayRunning && heldKnife != null &&
+                            (liveKnife == null || ws.ActiveWeapon.Value?.Handle == w.Handle))
+                        {
+                            liveKnife = heldKnife;
+                            liveKnifePaint = w.FallbackPaintKit;
+                        }
+                    }
                     else if (!carried.Any(x => x.Def == def) && NonPaintedOutfit.TryGetValue(w.DesignerName, out var label))
                         AddOutfit(new SkinItem(def, w.DesignerName, label), -1, null);
                 }
             }
             effectiveKnife ??= defaultKnife;
             effectiveGloves ??= defaultGloves;
-            AddOutfit(effectiveKnife, set.Knife == effectiveKnife.Def ? set.KnifePaint : -1, _knifePaints);
+            // Changing the next replay's knife must not relabel the entity in the active replay.
+            var pendingKnife = liveKnife != null && liveKnife.Def != effectiveKnife.Def ? effectiveKnife.Name : null;
+            if (pendingKnife != null && liveKnife != null && catalog.All(x => x.Def != liveKnife.Def))
+                catalog.Add(liveKnife);
+            var shownKnife = pendingKnife != null ? liveKnife! : effectiveKnife;
+            AddOutfit(shownKnife, pendingKnife != null ? liveKnifePaint :
+                set.Knife == effectiveKnife.Def ? set.KnifePaint : -1, _knifePaints);
             AddOutfit(effectiveGloves, set.Gloves == effectiveGloves.Def ? set.GlovesPaint : -1, _glovePaints.GetValueOrDefault(effectiveGloves.Def));
             var listed = outfit.OrderBy(o => o.Slot).ThenBy(o => o.Item, StringComparer.Ordinal).Select(o => o.Row).ToList();
             var folders = Categories().ToList();
             var desktop = new List<MenuItem> {
                 new("Character", _ => { }) { Kind = ApiRowKind.Choice, Options = names.Prepend("Player").ToList(),
                     Look = new { model = ModelName(model), portrait = Portrait(string.IsNullOrEmpty(model) ? DefaultPortrait : model, side),
-                        outfit = listed, section, bot = rec, item = item.Name, itemIcon = glove ? GlovePreview(item) : item.Weapon },
+                        outfit = listed, pendingKnife, section, bot = rec, item = item.Name, itemIcon = glove ? GlovePreview(item) : item.Weapon },
                     Selected = rec == null ? 0 : names.IndexOf(rec) + 1,
                     Choose = (pl, i) => SkinsMenu(pl, i == 0 ? null : names[i - 1], item) },
                 new("Item", _ => { }) { Kind = ApiRowKind.Choice,
