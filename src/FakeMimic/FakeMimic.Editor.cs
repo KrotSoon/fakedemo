@@ -11,6 +11,7 @@ public partial class FakeMimic
     // Only the header is needed for the timeline. Never load replay histories on menu open.
     static int DurationTicks(string path, List<string> equipment, bool plainWeaponsOnly = false, int primary = 0, int pistol = 0)
     {
+        var start = equipment.Count;
         try
         {
             using var r = new BinaryReader(File.OpenRead(path));
@@ -26,7 +27,6 @@ public partial class FakeMimic
             r.ReadInt32();
             var count = r.ReadInt32();
             if (count is < 0 or > 1024) return 0;
-            var start = equipment.Count;
             bool ambiguous = false;
             for (var i = 0; i < count; ++i)
             {
@@ -34,7 +34,9 @@ public partial class FakeMimic
                 ambiguous |= Recording.IsLegacySharedClass(name);
                 if (!plainWeaponsOnly || SplitItem(name).Sub == null) equipment.Add(name);
             }
-            var duration = Math.Max(0, r.ReadInt32());
+            var duration = r.ReadInt32();
+            if (fileTickSize <= 0 || duration < 0 || duration > (r.BaseStream.Length - r.BaseStream.Position) / fileTickSize)
+                throw new InvalidDataException("Incomplete recording ticks");
             // Read only the first fixed-size tick when the equipment contains a shared class.
             (string Shared, string Exact)? variant = null;
             if (duration > 0 && fileTickSize == tickSize && ambiguous &&
@@ -52,7 +54,11 @@ public partial class FakeMimic
             }
             return duration;
         }
-        catch (IOException) { return 0; }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex) || ex is FormatException)
+        {
+            equipment.RemoveRange(start, equipment.Count - start);
+            return 0;
+        }
     }
 
     object SceneRow(string name)
@@ -65,7 +71,7 @@ public partial class FakeMimic
             pistol: ValidSlotReplacement(e.PistolReplacement, true));
         string? identity;
         try { identity = File.GetLastWriteTimeUtc(path).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture); }
-        catch (IOException) { identity = null; }
+        catch (Exception ex) when (StorageFiles.IsFailure(ex)) { identity = null; }
         var replay = _replays.FirstOrDefault(r => r.Name == name && r.Running);
         int? cursor = replay?.Bot is { IsValid: true } && _bc != null ? replay.StartOffset + Math.Max(0, Cursor(replay)) : null;
         return new { name, identity, team, offset = e.OffsetTicks, die = e.DieAtEnd,
