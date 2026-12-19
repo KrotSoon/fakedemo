@@ -336,6 +336,33 @@ body { font:16px "Segoe UI",sans-serif; color:#f4f6fa }
 .EquipmentBack strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--gold); }
 #menu #rows .EquipmentPassive { padding:6px 10px; height:43px; font-size:14px; }
 #menu #rows .EquipmentPassive .Picture { width:42px; height:36px; }
+
+#menu .ContextDialog {
+ position:absolute; z-index:38; box-sizing:border-box; display:grid; gap:9px; margin:0;
+ width:min(320px,calc(100% - 16px)); max-height:calc(100% - 16px); overflow:auto;
+ padding:13px; border:1px solid #536274; border-radius:12px; color:#f0f3f8;
+ background:#222b36; box-shadow:0 10px 24px #0008; scrollbar-width:thin;
+}
+.ContextTitle { font-size:15px; font-weight:700; padding-left:9px; border-left:3px solid var(--gold); overflow-wrap:anywhere; }
+.ContextDialog[data-danger] .ContextTitle { border-left-color:#ed9d93; }
+.ContextHint,.ContextError { font-size:12px; line-height:1.35; color:#c0ccda; overflow-wrap:anywhere; }
+.ContextError { color:#ffaba2; }
+#menu .ContextDialog input { box-sizing:border-box; width:100%; min-width:0; }
+.ContextActions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+#menu .ContextActions button {
+ appearance:none; cursor:pointer; padding:7px 12px; min-height:32px; border:0; border-radius:7px;
+ background:#303c4b; color:#e4e9ef; font:600 12px/1.25 "Segoe UI",sans-serif;
+}
+#menu .ContextActions button.Active { background:var(--gold,#ffcb68); color:#20180d; }
+#menu .ContextActions button.Danger { background:#4a2c30; color:#ffb5ab; }
+#menu .ContextActions button:hover { filter:brightness(1.13); }
+#menu .ContextActions button:focus-visible { outline:2px solid #e6d3ad; outline-offset:2px; }
+#menu .ContextDialog .ContextValue {
+ border:1px solid #647285; border-radius:6px; padding:7px 8px; background:#151c25; color:#f0f3f8;
+ font:14px/1.4 "Segoe UI",sans-serif;
+}
+#menu .ContextDialog .ContextValue:focus { border-color:var(--gold,#ffcb68); outline:none; }
+
 </style>
 </head>
 <body>
@@ -351,11 +378,157 @@ const send = m => host && host.postMessage(m);
 const click = id => send("cmd fm_click " + (screen.companion ? "main " : screen.module ? "module " : "") + id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const menu = document.getElementById("menu");
+
+let activeDialog=null, closingDialog=null, dialogAnchor=null, dialogReply=null;
+function clearDialogReply(){
+  if(!dialogReply)return;
+  clearTimeout(dialogReply.timer);dialogReply=null;
+}
+function waitDialogReply(revision){
+  clearDialogReply();
+  dialogReply={revision:screen?.revision,timer:setTimeout(()=>{
+    clearDialogReply();
+    // Recover the authoritative screen instead of sending a second submit.
+    send("cmd fm_click ui_"+revision+"_back_0_-1");
+  },2500)};
+}
+function rememberDialogAnchor(node){
+  if(!node||!menu.contains(node))return;
+  const r=node.getBoundingClientRect(),b=menu.getBoundingClientRect(),z=b.width/menu.offsetWidth||1;
+  dialogAnchor={node,at:performance.now(),x:(r.left-b.left)/z,y:(r.top-b.top)/z,bottom:(r.bottom-b.top)/z};
+}
+document.addEventListener("click",e=>{
+  if(activeDialog && !activeDialog.box.contains(e.target) && menu.contains(e.target)){
+    e.preventDefault();e.stopImmediatePropagation();closeDialog(false);return;
+  }
+  if((closingDialog||dialogReply)&&menu.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();return;}
+  if(!activeDialog)rememberDialogAnchor(e.target.closest?.("button,.Item,.Opt")||e.target);
+},true);
+document.addEventListener("pointerdown",e=>{
+  if(menu.contains(e.target)&&((activeDialog&&!activeDialog.box.contains(e.target))||closingDialog||dialogReply)){
+    e.preventDefault();e.stopImmediatePropagation();
+  }
+},true);
+function moveDialog(){
+  if(!activeDialog)return;
+  const {box,anchor}=activeDialog,b=menu.getBoundingClientRect(),z=b.width/menu.offsetWidth||1;
+  const r=anchor?.node?.isConnected?anchor.node.getBoundingClientRect():null;
+  const x=r?(r.left-b.left)/z:anchor?.x??(menu.clientWidth-box.offsetWidth)/2;
+  const top=r?(r.top-b.top)/z:anchor?.y??menu.clientHeight/2;
+  const bottom=r?(r.bottom-b.top)/z:anchor?.bottom??top;
+  const edge=8, h=box.offsetHeight, above=bottom+h+edge>menu.clientHeight && top>menu.clientHeight-bottom;
+  box.style.left=clamp(x,edge,Math.max(edge,menu.clientWidth-box.offsetWidth-edge))+"px";
+  box.style.top=clamp(above?top-h-6:bottom+6,edge,Math.max(edge,menu.clientHeight-h-edge))+"px";
+  box.style.transformOrigin=above?"center bottom":"center top";
+}
+function playDialog(box,out){
+  if(prefs.motion===2)return null;
+  const bounce=prefs.motion===1, far={opacity:0,transform:bounce?"translateY(14px) scale(.92)":"translateY(5px) scale(.985)"};
+  const rest={opacity:1,transform:"none"};
+  const frames=out?(bounce?[{...rest,offset:0},{opacity:1,transform:"translateY(-2px) scale(1.035)",offset:.30},{...far,offset:1}]:[rest,far]):[far,rest];
+  return box.animate(frames,{duration:bounce?320:160,
+    easing:bounce&&!out?"cubic-bezier(.22,1.52,.46,1)":"cubic-bezier(.18,.75,.3,1)",fill:out?"forwards":"none"});
+}
+function openDialog(spec,accept,cancel=()=>{},opts={}){
+  if(activeDialog||closingDialog)return false;
+  closePopup();closeFaction();
+  const anchor=dialogAnchor&&performance.now()-dialogAnchor.at<2500?dialogAnchor:null;
+  const box=el("section","ContextDialog");
+  box.setAttribute("role",spec.Danger?"alertdialog":"dialog");
+  box.setAttribute("aria-label",spec.Title);box.tabIndex=-1;
+  if(spec.Danger)box.dataset.danger="";
+  const entry=spec.Input?el("input","ContextValue"):null;
+  const err=el("div","ContextError");err.setAttribute("role","status");err.hidden=true;
+  const submit=()=>{
+    if(!entry){closeDialog(true);return;}
+    const v=entry.value.trim();
+    const bad=spec.Input==="name"?!/^[\p{L}\p{N}_-]+$/u.test(v):
+      spec.Input==="demo"?!/^[A-Za-z0-9_-]+$/.test(v):
+      spec.Input==="number"?!/^[0-9]{1,6}$/.test(v):!v||/[";\p{Cc}]/u.test(v);
+    if(bad){
+      err.textContent=spec.Input==="number"?"Введите целое число от 0 до 999 999.":
+        spec.Input==="demo"?"Разрешены латиница, цифры, дефис и подчёркивание.":
+        spec.Input==="name"?"Разрешены буквы, цифры, дефис и подчёркивание.":"Введите текст без кавычек, точки с запятой и переносов строки.";
+      err.hidden=false;entry.setAttribute("aria-invalid","true");moveDialog();return;
+    }
+    closeDialog(true,v);
+  };
+  box.append(el("div","ContextTitle",spec.Title));
+  if(entry){
+    entry.value=spec.Value??"";
+    entry.placeholder=spec.Input==="number"?"0":"Введите значение";
+    entry.maxLength=spec.Input==="number"?6:spec.Input==="note"?60:64;
+    entry.inputMode=spec.Input==="number"?"numeric":"text";
+    entry.setAttribute("aria-label",spec.Title);
+    entry.oninput=()=>{err.hidden=true;entry.removeAttribute("aria-invalid");moveDialog();};
+    box.append(entry);
+  }
+  if(spec.Body)box.append(el("div","ContextHint",spec.Body));
+  box.append(err,bar(tool("Отмена",()=>closeDialog(false)),tool(spec.Action,submit,spec.Danger?"Danger":"Active")));
+  box.lastElementChild.className="ContextActions";
+  activeDialog={box,entry,spec,submit,accept,cancel,anchor,server:opts.server??null,
+    keepCapture:opts.keepCapture===true};
+  menu.append(box);
+  moveDialog();
+  activeDialog.animation=playDialog(box,false);
+  if(!opts.keepCapture)send("focus");
+  box.focus({preventScroll:true});
+  if(entry){entry.focus({preventScroll:true});entry.select();}
+  return true;
+}
+function closeDialog(accept,value,quiet=false){
+  if(!activeDialog)return false;
+  const d=activeDialog;
+  activeDialog=null;d.animation?.cancel();
+  d.box.inert=true;d.box.style.pointerEvents="none";
+  if(!d.keepCapture)send(keyboard?"focus":"release");
+  const effect=quiet?null:playDialog(d.box,true);
+  closingDialog=d;
+  const finish=()=>{
+    d.box.remove();
+    if(closingDialog!==d)return;
+    closingDialog=null;
+    if(!quiet)(accept?d.accept:d.cancel)(value);
+  };
+  if(effect){
+    // Occluded native tool windows can pause WebView animation ticks. Don't leave
+    // an already dismissed dialog or its action waiting for a visibility change.
+    const timer=setTimeout(finish,effect.effect.getTiming().duration+80);
+    const settled=()=>{clearTimeout(timer);finish();};
+    effect.finished.then(settled,settled);
+  }else finish();
+  return true;
+}
+new ResizeObserver(moveDialog).observe(menu);
+document.addEventListener("scroll",moveDialog,true);
+document.addEventListener("keydown",e=>{
+  const d=activeDialog;
+  if(closingDialog||dialogReply){e.stopImmediatePropagation();e.preventDefault();return;}
+  if(d&&(e.code==="Escape"||e.code==="Enter"||!d.box.contains(e.target))){
+    e.stopImmediatePropagation();
+    if(e.code!=="Enter"||e.target.tagName!=="BUTTON")e.preventDefault();
+    if(!e.repeat&&e.code==="Escape")closeDialog(false);
+    else if(!e.repeat&&e.code==="Enter"&&e.target.tagName!=="BUTTON"&&(d.entry||d.spec.Enter)&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey)d.submit();
+  }
+},true);
+function receiveDialog(m){
+  if(!m.dialog||!screen||screen.closed)return false;
+  if(activeDialog?.server===m.revision||closingDialog?.server===m.revision)return true;
+  if(activeDialog)closeDialog(false,undefined,true);
+  clearDialogReply();
+  const cmd=op=>send("cmd fm_click ui_"+m.revision+"_"+op+"_0_-1");
+  return openDialog(m.dialog,v=>{
+    waitDialogReply(m.revision);
+    if(m.dialog.Input)send("dialogText "+m.revision+" "+v);else cmd("contextAccept");
+  },()=>{waitDialogReply(m.revision);cmd("back");},{server:m.revision});
+}
+
 let size = 0;   // -20..40 as in the plugin: zoom 0.4 .. 1.3 (the HUD stops at 0 = 0.7)
 
 document.getElementById("head").addEventListener("mousedown", e => { if (e.button === 0 && !e.target.closest("button")) send("drag"); });
 const dismiss = document.getElementById("dismiss");
 dismiss.onclick = () => {
+  if(closeDialog(false))return;
   cancelClick();
   if(!panel.hidden){backKey();return;}
   if(screen.ask!=null){send("text ");return;}
@@ -410,6 +583,7 @@ function showKeys(open, compact=false) {
   panel.hidden = !open;
   document.getElementById("rows").hidden = open&&!compact;
   keysBtn.textContent = open ? "Назад" : "Клавиши";
+  if(activeDialog?.keepCapture)closeDialog(false,undefined,true);
   panel.replaceChildren();
   keysBtn.hidden = !open||compact;
   editing = null;
@@ -441,17 +615,11 @@ function listKeys() {
   const count = actions.filter(changedKey).length;
   if (count) {
     const reset = button("Сбросить все по умолчанию", () => {
-      showKeys(true);
-      resetting = true;
-      panel.append(el("p", "", "Вернуть стандартные клавиши FakeDemo?"),
-        el("p", "", `Изменённых назначений: ${count}. Снятые клавиши тоже вернутся.`),
-        el("div", "Conflict"), button("Сбросить все", () => {
-          if (pending) return;
-          submitBind("reset-all");
-        }), button("Отмена · Esc", backKey));
+      openDialog({Title:"Сбросить все клавиши?", Body:"Вернутся стандартные клавиши, в том числе снятые назначения.",
+        Action:"Сбросить", Danger:true},()=>{resetting=true;submitBind("reset-all");},()=>{}, {keepCapture:true});
     });
     reset.className = "Reset";
-    panel.append(reset);
+    panel.append(reset,el("div","Conflict"));
   }
 }
 function backKey() {
@@ -507,7 +675,9 @@ function chooseKey(key, confirmed = false) {
   else if ((!key && editing.id==="fm_menu") || (used?.id==="fm_menu" && used!==editing))
     conflict.append(el("p","","Сначала назначьте другую клавишу для меню FakeDemo."));
   else if (!confirmed && used && used !== editing) {
-    conflict.append(el("p", "", `${key.toUpperCase()} — ${used.text}`), button("Заменить", () => chooseKey(key, true)));
+    openDialog({Title:"Заменить назначение "+key.toUpperCase()+"?",
+      Body:"Сейчас: "+used.text+". Новое действие: "+editing.text+".", Action:"Заменить"},
+      ()=>chooseKey(key,true),()=>{}, {keepCapture:true});
   } else {
     submitBind(JSON.stringify({ Cmd: editing.id, Key: key }));
   }
@@ -1206,24 +1376,8 @@ function timelinePanel(m,root,play){
     tool("↶",()=>history(false),"","Отменить · Ctrl+Z"),tool("↷",()=>history(true),"","Повторить · Ctrl+Shift+Z"));
   controls.classList.add("Offset");root.append(controls,status);
 }
-function cancelGroupDelete(){
-  if(screen?.panel!=="group"||!state(screen).deleteRequest)return false;
-  delete state(screen).deleteRequest;redraw();return true;
-}
 function groupPanel(m,root){
   const st=state(m),data=m.scene;
-  if(st.deleteRequest?.revision!==m.revision)delete st.deleteRequest;
-  if(st.deleteRequest){
-    const req=st.deleteRequest, dialog=el("div","Section");
-    dialog.setAttribute("role","alertdialog");
-    dialog.setAttribute("aria-label","Подтверждение удаления");
-    dialog.append(el("strong","","Удалить выбранные мувменты? ("+req.ids.length+")"),
-      strip(tool("Отмена",cancelGroupDelete),tool("Удалить",()=>{
-        if(screen?.revision!==req.revision||state(screen).deleteRequest!==req)return;
-        delete st.deleteRequest;ui("groupdelete",req.ids);redraw();
-      },"Danger")));
-    root.append(dialog);return;
-  }
   const ids=()=>data.flatMap((x,i)=>selected.has(x.name)?[i]:[]);
   const all=!!data.length&&ids().length===data.length;
   const selectAll=tool(all?"Снять выделение":"Выбрать все",()=>{
@@ -1265,7 +1419,9 @@ function groupPanel(m,root){
   },"Active");apply.disabled=!ids().length;
   const del=tool("Удалить выбранные…",()=>{
     const chosen=ids();if(!chosen.length)return;
-    st.deleteRequest={revision:m.revision,ids:chosen};redraw();
+    openDialog({Title:"Удалить выбранные мувменты ("+chosen.length+")?",
+      Body:chosen.map(i=>data[i].name).join(", "),Action:"Удалить",Danger:true},
+      ()=>{if(screen?.panel==="group"&&screen.revision===m.revision)ui("groupdelete",chosen);});
   });del.disabled=!ids().length;
   const footer=el("div","ActionFooter");
   footer.append(strip(apply,del),strip(tool("↶ Отмена правки",()=>ui("undo"))));
@@ -1472,14 +1628,23 @@ function equipmentPanel(m,root) {
       }
       const pair=el("div","EquipmentPair");pair.dataset.slot=String(group);
       pair.append(half(EQUIPMENT_SLOTS[group]||"Предмет",name,icon,null,"⌄",()=>ui("row",choose,index),group===6),
-        half("Скин",skin||"Standard",image,icon,"›",()=>ui("row",1,index)));
+        half("Скин",skin||"Standard",image,group===3?null:icon,"›",()=>ui("row",1,index)));
       root.append(pair);
+      if(group===3&&look.pendingKnife)
+        root.append(el("div","Hint","Со следующего запуска: "+look.pendingKnife));
     }
     const copy=indexOf("Копировать мои скины новым ботам");
     if(copy>=0)root.append(toggle(rows[copy].t,rows[copy].on,()=>ui("row",copy)));
     const ops=bar();
     for(const [t,name] of [["Copy look","Копировать скины"],["Paste look","Вставить скины"],["Reset all","Сбросить всё"]]){
-      const i=indexOf(t);if(i>=0)ops.append(tool(name,()=>ui("row",i),rows[i].accent?"Danger Tiny":"Tiny"));
+      const i=indexOf(t);if(i>=0)ops.append(tool(name,()=>{
+        if(t!=="Reset all"){ui("row",i);return;}
+        const target=look.bot;
+        openDialog({Title:target?"Сбросить скины бота «"+target+"»?":"Сбросить скины игрока?",
+          Body:target?"У этого бота вернутся стандартные скины. Другие наборы не изменятся.":
+            "Для игрока вернутся стандартные скины. Наборы ботов не изменятся.",
+          Action:"Сбросить",Danger:true},()=>{if(screen?.revision===m.revision)ui("row",i);});
+      },rows[i].accent?"Danger Tiny":"Tiny"));
     }
     root.append(ops);return;
   }
@@ -1500,7 +1665,8 @@ function equipmentPanel(m,root) {
   }
   const prefix=items.opts[items.sel]+":";
   const list=rows.slice(first).map((r,i)=>({label:r.t,key:prefix+r.t,
-    make:()=>tile(r.t,()=>ui("row",i+first),r.on,r.picture||look.itemIcon,r.picture?look.itemIcon:null)}));
+    make:()=>tile(r.t,()=>ui("row",i+first),r.on,
+      r.picture||(!look.knife||r.t==="Standard"?look.itemIcon:null),!look.knife&&r.picture?look.itemIcon:null)}));
   searchBox(m,root,list,true);
 }
 function desktopPanel(m,root) {
@@ -1642,10 +1808,6 @@ document.addEventListener("focusout",e=>{
   });
 });
 document.addEventListener("keydown",e=>{
-  if(screen?.panel==="group"&&state(screen).deleteRequest){
-    if(e.code==="Escape"&&cancelGroupDelete()){e.preventDefault();return;}
-    if(e.ctrlKey)return;
-  }
   if(!panel.hidden||e.defaultPrevented||e.target.closest?.("input,select,textarea,[contenteditable=true]")||e.repeat)return;
   const confirm=document.querySelector("#rows [data-enter-delete]");
   if(confirm&&deleteScreen(screen)&&e.code==="Enter"&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey){
@@ -1671,6 +1833,7 @@ let last = "",brand="FakeDemo";
 let titleEntrance;
 const deleteScreen=m=>!!m&&!m.closed&&!m.view&&m.ask==null&&/^Delete .+\?$/.test(m.title||"")&&m.rows?.some(r=>r.t==="Delete movement"&&r.accent);
 function render(m) {
+  if(dialogReply&&(m.closed||m.revision!==dialogReply.revision))clearDialogReply();
   closePopup();closeFaction();
   const wasDelete=deleteScreen(screen),isDelete=deleteScreen(m);
   if(wasDelete&&!isDelete)send("release");
@@ -1686,7 +1849,9 @@ function render(m) {
     if(keyboard){keyboard=false;send("release");}
     const st=state(screen);clearTimeout(st.offsetTimer);st.offsetTimer=null;st.offsetEdit=null;st.offsetHint="";
   }
-  if(m.closed&&screen?.panel==="group")delete state(screen).deleteRequest;
+  if(activeDialog&&(m.closed||m.revision!==screen?.revision||m.panel!==screen?.panel||m.module!==screen?.module))
+    closeDialog(false,undefined,true);
+  if(m.closed&&closingDialog){closingDialog.box.remove();closingDialog=null;}
   const opening=!screen||screen.closed;
   if(m.view!=="wall")paletteOpen=false;
   if(m.view!=="scene"||screen?.folder!==m.folder)detail=context="";
@@ -1837,7 +2002,7 @@ if (host) {
     if(data.closePopup){closePopup();closeFaction();return;}
     if(data.escape){
       if(!screen||screen.closed)return;
-      if(cancelGroupDelete())return;
+      if(closeDialog(false)||closingDialog||dialogReply)return;
       if(!panel.hidden){backKey();return;}
       if(screen.ask!=null){send("text ");return;}
       const active=document.activeElement;
@@ -1893,9 +2058,9 @@ if (host) {
         if(data.found)img.src=`https://fm.portraits/${data.thumbnail}.png?1`;else img.onerror();
       return;
     }
-    if (data.releaseKey) { pending = false; showKeys(false); return; }
-    if (data.cancelKey) { backKey(); return; }
-    if (!data.keys) { render(data); return; }
+    if (data.releaseKey) { closeDialog(false,undefined,true); pending = false; showKeys(false); return; }
+    if (data.cancelKey) { if(!closeDialog(false))backKey(); return; }
+    if (!data.keys) { if(!receiveDialog(data))render(data); return; }
     if(data.bindRequest!=null && data.bindRequest!==pending)return;
     actions = data.keys;
     if (pending) {

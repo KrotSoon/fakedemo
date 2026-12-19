@@ -407,7 +407,8 @@ public class FakeDirector : BasePlugin
                 else _fm.Say(pl, "pick a bot in the row above first");
                 TakeMenu(pl, demo);
             }) { Faded = picked == null, Value = picked?.BotName ?? "pick a bot" },
-            new(t.Note.Length > 0 ? $"Note: {t.Note}" : "Add a note", pl => _fm.Ask(pl, "note for this demo", (pl2, text) =>
+            new(t.Note.Length > 0 ? $"Note: {t.Note}" : "Add a note", pl => _fm.AskContext(pl, "note for this demo",
+                new($"Заметка к «{demo}»", "Сохранить", "До 60 символов.", t.Note, "note"), (pl2, text) =>
             {
                 Change(pl2, fresh => fresh.Note = text.Length > 60 ? text[..60] : text);
             })) { Value = "chat" },
@@ -425,7 +426,8 @@ public class FakeDirector : BasePlugin
             new("▶ Watch now", pl => { ClearPreview(); Watch(pl, demo); }) { Kind = ApiRowKind.Primary },
         };
         Action<CCSPlayerController> goBack = back ?? (pl => TakeMenu(pl, demo));
-        if (_fm.DesktopAvailable) _fm.ShowDesktop(p, $"Watch {demo}?", rows, goBack, "list", rows);
+        if (_fm.DesktopAvailable) _fm.ShowContext(p, $"Watch {demo}?", rows, goBack,
+            new($"Смотреть «{demo}»?", "Смотреть", "Текущая карта закроется. Назначения ботов сбросятся.", Row: 1));
         else _fm.ShowMenu(p, $"Watch {demo}?", rows, goBack);
     }
 
@@ -487,7 +489,8 @@ public class FakeDirector : BasePlugin
                 else _fm.Say(pl, "the demo file is gone");
                 FilesMenu(pl, demo);
             }) { Faded = file == null },
-            new("Rename", pl => _fm.Ask(pl, "new name of the demo", (pl2, text) =>
+            new("Rename", pl => _fm.AskContext(pl, "new name of the demo",
+                new("Переименовать демку", "Сохранить", "Имя файла .dem тоже изменится.", demo, "demo"), (pl2, text) =>
             {
                 _fm.Say(pl2, Rename(demo, text, out var now));
                 FilesMenu(pl2, now);
@@ -548,7 +551,8 @@ public class FakeDirector : BasePlugin
             }, Accent: true),
         };
         Action<CCSPlayerController> goBack = back ?? (pl => FilesMenu(pl, demo));
-        if (_fm.DesktopAvailable) _fm.ShowDesktop(p, $"Delete {demo}.dem?", rows, goBack, "list", rows);
+        if (_fm.DesktopAvailable) _fm.ShowContext(p, $"Delete {demo}.dem?", rows, goBack,
+            new($"Удалить «{demo}.dem»?", "Удалить", "Удалятся файл и запись в журнале.", Danger: true));
         else _fm.ShowMenu(p, $"Delete {demo}.dem?", rows, goBack);
     }
 

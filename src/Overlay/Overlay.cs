@@ -416,6 +416,17 @@ class OverlayForm : Form
             return;
         }
         var module = Regex.Match(json, "\"module\":\"([^\"]*)\"");
+        if (json.IndexOf("\"dialog\":{", StringComparison.Ordinal) >= 0)
+        {
+            var owner = _requestUntil >= DateTime.UtcNow && _requester is { _open: true }
+                ? _requester : module.Success ? _side : this;
+            _requester = null;
+            if (owner?._open == true && owner._ready)
+            {
+                owner._web.CoreWebView2.PostWebMessageAsJson(json);
+                return;
+            }
+        }
         if (module.Success)
         {
             if (_side == null)
@@ -754,6 +765,17 @@ class OverlayForm : Form
             }
         }
         else if (msg == "focus" && _open) { _editingText = true; TakeKeyboard(); }
+        else if (msg.StartsWith("dialogText ", StringComparison.Ordinal))
+        {
+            var end = msg.IndexOf(' ', 11);
+            if (end > 11 && int.TryParse(msg.Substring(11, end - 11), out var revision))
+            {
+                var text = new string(msg.Substring(end + 1).Where(c => c != '"' && c != ';' && !char.IsControl(c)).ToArray()).Trim();
+                _nc.Send($"fm_dialogtext {revision} \"{text}\"");
+                _editingText = false;
+                GiveBackKeyboard();
+            }
+        }
         else if (msg.StartsWith("text "))
         {
             // the console line must stay one command with one quoted argument

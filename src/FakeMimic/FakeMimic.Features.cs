@@ -853,8 +853,12 @@ public partial class FakeMimic
                     pl => RunOwnCfg(pl, cfg, page, true, check)),
                 new("Отмена", pl => ConfigsMenu(pl, page)),
             };
-            ShowPaged(player, "Конфликт клавиш", confirm, 0,
-                (pl, _) => ConfigsMenu(pl, page), pl => ConfigsMenu(pl, page));
+            Show(player, new Menu("Конфликт клавиш", confirm, Back: pl => ConfigsMenu(pl, page))
+            {
+                View = "list", Desktop = confirm,
+                Dialog = new($"Запустить «{cfg}.cfg»?", "Запустить",
+                    $"CFG меняет клавиши меню: {check.removed}. На эту сессию меню будет на {check.recovery}.", Row: 1),
+            });
             return;
         }
         var info = new List<MenuItem> {
